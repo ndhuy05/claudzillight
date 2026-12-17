@@ -1,0 +1,14 @@
+{
+  "name": "margin",
+  "description": "Side pane: what Claude plans and does, this chat's prompts (jump, reuse, rewind), a file view and git",
+  "author": { "name": "HT0710", "url": "https://github.com/HT0710" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "intent": {
+      "type": "boolean",
+      "title": "Intent reports",
+      "description": "Ask Claude to report its intent for the Overview tab. Applies from the next session.",
+      "default": true
+    }
+  }
+}

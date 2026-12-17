@@ -1,0 +1,9 @@
+{
+  "name": "claudzillight",
+  "description": "ndhuy05's margin and folio, replacing claudzilla's own",
+  "owner": { "name": "ndhuy05", "url": "https://github.com/ndhuy05" },
+  "plugins": [
+    { "name": "margin", "source": "./plugins/margin" },
+    { "name": "folio", "source": "./plugins/folio" }
+  ]
+}

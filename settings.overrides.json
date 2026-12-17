@@ -1,0 +1,16 @@
+{
+  "theme": "custom:opencode",
+  "statusLine": {
+    "type": "command",
+    "command": "H=${CLAUDE_CONFIG_DIR:-$HOME/.claude}; node \"$H/claudzillight/statusline/hud-data.mjs\" | perl \"$H/claudzillight/statusline/hud-filter.pl\"",
+    "refreshInterval": 1
+  },
+  "enabledPlugins": {
+    "margin@claudzillight": true,
+    "folio@claudzillight": true
+  },
+  "env": {
+    "COLORTERM": "truecolor",
+    "CLAUDE_CODE_TMUX_TRUECOLOR": "1"
+  }
+}
