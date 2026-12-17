@@ -4986,3 +4986,12 @@ test('off the fullscreen layout a lone failed Read still draws its failed row', 
   const ui = await mountRow($, 'Read', 'Error: nope', { isErrored: true }, '/p/a.txt', 'r1', { columns: 80, rows: 20, isFullscreen: false })
   expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● Read (a.txt)  failed')
 })
+
+test("after a resume into another chat, its first tool row draws its own fold, not into the old chat's run", async ($, on) => {
+  native(on)
+  on('session.end', () => ({ sessionId: 's1' }))
+  await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  await $.session.end({ reason: 'resume' } as any)
+  const row = await mountRow($, 'Read', 'y', {}, '/p/b.txt', 'r2')
+  expect(await textOf(row, 'r2')).toBe('◼ Read (1 file)')
+})
