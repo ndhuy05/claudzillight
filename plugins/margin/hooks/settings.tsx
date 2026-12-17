@@ -101,7 +101,7 @@ export async function bodyProps($: EngineInterface): Promise<BodyProps> {
     rows,
     views,
     palette: { label: palette.shared.label, faint: palette.shared.faint, muted: palette.shared.muted, lit: palette.shared.lit, card: palette.margin.card, fix: palette.margin.types.fix },
-    version,
+    version: version && `${version} (claudzillight)`,
     split: clampSplit(list, max),
     saved,
     refused,

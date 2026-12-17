@@ -173,7 +173,7 @@ sub cwd_str { "\e[38;2;160;160;160m$_[0]\e[0m" }
         my $l = cwd_str($path);
         for my $o (@opt) { $l .= $o->[1]->($o->[0]) if defined $o->[0] }
         my $r = $p ne '' ? "\e[38;2;95;158;168m$p\e[0m" : '';
-        $r .= ($r ne '' ? $dim->('  ') : '') . "\e[38;2;128;128;128m$ver\e[0m" if defined $ver;
+        $r .= ($r ne '' ? $dim->('  ') : '') . "\e[38;2;128;128;128m$ver (claudzillight)\e[0m" if defined $ver;
         return ($l, $r);
     };
     my $fits = sub { fits($build->()) };
