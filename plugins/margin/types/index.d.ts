@@ -2,15 +2,17 @@ import type { AgentStatus } from 'claude-code'
 import type { Estimate } from '../hooks/meters'
 import type { UseKind, Used } from '../hooks/kit'
 
-export type Tab = 'Overview' | 'Decisions' | 'History' | 'Tree' | 'Git' | 'Settings'
+export type Tab = 'Overview' | 'Decisions' | 'History' | 'Tree' | 'Git' | 'Notes' | 'Memory' | 'Settings'
 export type Step = { text: string; status: 'pending' | 'in_progress' | 'completed'; agents?: string[] }
 // An agent the main loop started: the step in progress then, and the turn (user prompt) it came in.
 // `effort`: the level its first model request ran at.
 export type Spawn = { id: string; description: string; step: string; turn: number; status: AgentStatus; name?: string; type?: string; model?: string; effort?: string }
 export type AgentRow = { id?: string; name?: string; description: string; status: AgentStatus | 'planned' }
 export type Take = { stance: 'fine' | 'concern' | 'against' | 'unsure'; label: string; why?: string }
-export type Intent = { wants: string; take?: Take; steps: Step[]; at: number; ended: boolean; waiting?: boolean; agents?: number; turn?: number; estimate?: Estimate }
+export type Intent = { wants: string; take?: Take; steps: Step[]; at: number; ended: boolean; waiting?: boolean; midTurn?: boolean; agents?: number; turn?: number; estimate?: Estimate }
 export type Overview = { topics: string[]; summary?: string; running: boolean; failed?: string; prompts?: number; grew?: boolean }
+export type PanelShow = { path: string; line?: number }
+export type Panel = { show: (at: PanelShow) => Promise<void> }
 
 export type CheckState = 'bad' | 'run' | 'ok' | 'skip'
 // `run` and `job`: the Actions ids in its details link, for a rerun and its log.
@@ -45,12 +47,15 @@ export type Op =
 export type Branch = { name: string; base?: string; ahead: number; behind: number; upstream: 'ok' | 'local' | 'gone'; pr?: Pr; worktree: boolean; at: number }
 export type GitModalKey = 'branch' | 'pr' | 'prs' | 'rebase' | 'commit'
 // Each tab's modal keys; a tab adds its own to the union.
-export type ModalKey = GitModalKey | 'used' | 'topics'
+export type ModalKey = GitModalKey | 'used' | 'topics' | 'notes-delete'
 // `top`: the first list row shown; `sub`: the stacked modal over it, keyed by its section; `sha`: the commit modal's.
 export type Modal = { key: ModalKey; top: number; kind?: UseKind; sub?: { key: string; top: number }; sha?: string; n?: number; armed?: string }
 
 declare module 'claude-code' {
+  interface EngineInterface {
+    margin: Panel
+  }
   interface PluginState {
-    margin: { tab: Tab; notices: Tab[]; submitted: number; toolCalls: number; rowPointer: { left: string | null; at: string | null }; split: number; scrolled: { changes: number; commits: number }; historyTop: number; intent: Intent; overview: Overview; spawns: Spawn[]; turns: number; turnStart: number; expanded: number; modal: Modal | null; fetching: boolean; branchView: { by: 'base' | 'prefix' | 'worktrees'; showMerged: boolean }; gh: Gh; prViews: Record<number, PrView>; used: Used; stepsTop: number; stepsFollow: boolean; commitViews: Record<string, { row: LogRow; view?: CommitView }> }
+    margin: { tab: Tab; notices: Tab[]; submitted: number; toolCalls: number; paneTick: number; rowPointer: { left: string | null; at: string | null }; split: number; scrolled: { changes: number; commits: number }; historyTop: number; intent: Intent; overview: Overview; spawns: Spawn[]; turns: number; turnStart: number; expanded: number; file: { rev: number; path: string; line?: number; kind?: 'file' | 'folder' } | undefined; modal: Modal | null; fetching: boolean; branchView: { by: 'base' | 'prefix' | 'worktrees'; showMerged: boolean }; gh: Gh; prViews: Record<number, PrView>; used: Used; stepsTop: number; stepsFollow: boolean; commitViews: Record<string, { row: LogRow; view?: CommitView }> }
   }
 }

@@ -32,7 +32,7 @@ test('list and number validity', () => {
 test('rowsFrom: counts and section order', () => {
   const exp = EXPERIMENTAL
   const rows = rowsFrom(DESCRIBE, exp)
-  expect(rows.filter(r => r.section === 'RULES GUARD')).toHaveLength(33)
+  expect(rows.filter(r => r.section === 'RULES GUARD')).toHaveLength(36)
   const e = rows.filter(r => r.section === 'EXPERIMENTAL')
   expect(e).toHaveLength(exp.length)
   expect(e.every(r => r.machineOnly)).toBe(true)
@@ -41,10 +41,11 @@ test('rowsFrom: counts and section order', () => {
 })
 test('rowsFrom: stage from the current release', () => {
   const stage = (release: string) => Object.fromEntries(rowsFrom(DESCRIBE, EXPERIMENTAL, release).filter(r => r.section === 'EXPERIMENTAL').map(r => [r.path.slice(13), r.stage?.word]))
-  expect(stage('v1.11.0')).toEqual({ baton: 'trial', bursar: 'new', chancery: 'trial', steward: 'proven' })
-  expect(stage('v1.12.3')).toEqual({ baton: 'trial', bursar: 'trial', chancery: 'proven', steward: 'proven' })
+  expect(stage('v1.11.0')).toEqual({ baton: 'trial', bursar: 'new', chancery: 'trial', steward: 'proven', vigil: 'trial' })
+  expect(stage('v1.12.3')).toEqual({ baton: 'trial', bursar: 'trial', chancery: 'proven', steward: 'proven', vigil: 'new' })
   // 1.10 sorts after 1.9 by number, not by text.
   expect(stage('v1.10.0')).toMatchObject({ baton: 'new', chancery: 'new', steward: 'proven' })
   expect(rowsFrom(DESCRIBE, EXPERIMENTAL, '').every(r => r.stage === undefined)).toBe(true)
   expect(row('experimental.steward').stage).toBeUndefined()
 })
+

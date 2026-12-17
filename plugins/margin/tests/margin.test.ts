@@ -6,7 +6,7 @@ import { fileKey } from '../hooks/git-data'
 import { DIMMED, clock, hoverOf, readersOf, rowHovers } from '../hooks/kit'
 import { duration } from '../hooks/footer'
 
-import { BAR_ROWS, EMPTY_USED, ICON, dayLabel, gitWeb, gone, hang, inView, keepNewest, lastRowIds, litPrompt, nearestCommandId, nearestId, needles, ordered, parseSummary, parseTopics, pinHolds, readStamps, recordUse, resetScrollState, resetUsed, stampPattern, useOf, bashPaths, wrapLines, zoneWindow } from '../hooks/register'
+import { BAR_ROWS, EMPTY_USED, ICON, dayLabel, gitWeb, gone, hang, inView, keepNewest, keepPin, lastRowIds, litPrompt, nearestCommandId, nearestId, needles, ordered, parseSummary, parseTopics, pinHolds, readStamps, recordUse, resetScrollState, resetUsed, stampPattern, useOf, bashPaths, wrapLines, zoneWindow } from '../hooks/register'
 import { modelName } from '../hooks/tab-overview'
 
 // A process.run result with `stdout`.
@@ -209,6 +209,97 @@ test('Git tab redraws after a tool call changes the repo', async ($, on) => {
 
   expect(await ui.find({ type: 'Text', text: 'main', in: 'row:branch' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'fed4321' })).toBeDefined()
+})
+
+// A git status held until released; `held` collects the releases.
+const holdingStatus = (repo: Record<string, string>, held: Array<() => void>, on: Parameters<TestBody>[1], when: () => boolean) =>
+  on('process.run', (_, e) => {
+    const answer = ran(git(repo)(e.argv) ?? '')
+    return when() && e.argv[0] === 'git' && e.argv.includes('status') ? new Promise(done => held.push(() => done(answer))) : answer
+  })
+const timeout = () => new Promise((_, no) => setTimeout(() => no(new Error('draw waited on git')), 500))
+
+test('Git tab draws the last read while the next git status is still running', async ($, on) => {
+  noHistory(on)
+  const repo = { status: '## main\n M x.ts\n', log: 'abc1234ffff abc1234 first\n' }
+  const held: Array<() => void> = []
+  let hold = false
+  holdingStatus(repo, held, on, () => hold)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await ui.press({ key: 'Git' })
+  expect(await rowText(ui, /x\.ts/)).toBeDefined()
+
+  hold = true
+  Object.assign(repo, { status: '## main\n M y.ts\n' })
+  await $.tool.call({ tool: 'Bash', command: 'touch y.ts' })
+  await Promise.race([ui.redraw(), timeout()])
+  expect(await rowText(ui, /x\.ts/)).toBeDefined()
+  expect(await rowText(ui, /y\.ts/)).toBeUndefined()
+
+  held.splice(0).forEach(release => release())
+  hold = false
+  await new Promise(done => setTimeout(done, 0))
+  await ui.redraw()
+  expect(await rowText(ui, /y\.ts/)).toBeDefined()
+  expect(await rowText(ui, /x\.ts/)).toBeUndefined()
+})
+
+test('after a cd out of the repo, the last read drawn is the failed one, not the old repo', async ($, on) => {
+  noHistory(on)
+  const repo = { status: '## main\n M x.ts\n', log: 'abc1234ffff abc1234 first\n' }
+  const held: Array<() => void> = []
+  let outside = false
+  let hold = false
+  const fatal = { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }
+  on('process.run', (_, e) => {
+    const answer = e.argv[0] !== 'git' ? ran('') : outside ? fatal : ran(git(repo)(e.argv) ?? '')
+    return hold && e.argv[0] === 'git' && e.argv.includes('status') ? new Promise(done => held.push(() => done(answer))) : answer
+  })
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await ui.press({ key: 'Git' })
+  expect(await rowText(ui, /x\.ts/)).toBeDefined()
+
+  outside = true
+  await $.tool.call({ tool: 'Bash', command: 'cd /tmp' })
+  await new Promise(done => setTimeout(done, 0))
+  await ui.redraw()
+  await new Promise(done => setTimeout(done, 0))
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: 'Not a git repository' })).toBeDefined()
+
+  hold = true
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await Promise.race([ui.redraw(), timeout()])
+  expect(await rowText(ui, /x\.ts/)).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Not a git repository' })).toBeDefined()
+  held.splice(0).forEach(release => release())
+})
+
+test('picking the Git tab again waits for fresh git, not the last read', async ($, on) => {
+  noHistory(on)
+  const repo = { status: '## main\n M x.ts\n', log: 'abc1234ffff abc1234 first\n' }
+  const held: Array<() => void> = []
+  let hold = false
+  holdingStatus(repo, held, on, () => hold)
+
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await ui.press({ key: 'Git' })
+  await ui.press({ key: 'History' })
+  hold = true
+  Object.assign(repo, { status: '## main\n M y.ts\n' })
+  const picked = ui.press({ key: 'Git' })
+  const state = await Promise.race([picked.then(() => 'drawn'), new Promise(done => setTimeout(() => done('waiting'), 200))])
+  expect(state).toBe('waiting')
+  expect(await rowText(ui, /x\.ts/)).toBeUndefined()
+
+  held.splice(0).forEach(release => release())
+  hold = false
+  await picked
+  expect(await rowText(ui, /y\.ts/)).toBeDefined()
 })
 
 test('the narrowest pane keeps the Git headers on one row, dropping their counts from the right', async ($, on) => {
@@ -899,15 +990,15 @@ test('Overview tab with nothing read yet shows a note', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: 'Nothing here yet' })).toBeDefined()
 })
 
-test('built tabs only: Overview, History, Git, Settings', async ($, on) => {
+test('built tabs only: Overview, History, Git, Notes, Memory, Settings', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
   const cells = (await ui.findAll({ type: 'Box' })).map(b => b.key).filter(key => key?.startsWith('tab:'))
-  expect(cells).toEqual(['tab:Overview', 'tab:History', 'tab:Git', 'tab:Settings'])
+  expect(cells).toEqual(['tab:Overview', 'tab:History', 'tab:Git', 'tab:Notes', 'tab:Memory', 'tab:Settings'])
 })
 
 // Wide enough for every name in the bar.
-const wideProps = { ...props, bodyColumns: 48 }
+const wideProps = { ...props, bodyColumns: 60 }
 // The tab bar's two rows as text, top to bottom.
 const barRows = async (ui: { drawn: () => Promise<unknown> }) => {
   const text = (n: any): string => (typeof n === 'string' ? n : !n || typeof n !== 'object' ? '' : Array.isArray(n) ? n.map(text).join('') : text([n.children ?? n.props?.children]))
@@ -917,34 +1008,35 @@ const barRows = async (ui: { drawn: () => Promise<unknown> }) => {
 
 test('the tab bar draws every name in equal tabs across the width, a thick line under the open tab', async ($, on) => {
   noHistory(on)
-  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 40 }, requestId: 'margin' })
-  expect(await barRows(ui)).toEqual([' Overview  History     Git     Settings ', '━'.repeat(10) + '─'.repeat(30)])
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 60 }, requestId: 'margin' })
+  expect(await barRows(ui)).toEqual([' Overview  History     Git      Notes     Memory   Settings ', '━'.repeat(10) + '─'.repeat(50)])
   await ui.press({ key: 'History' })
-  expect((await barRows(ui))[1]).toBe('─'.repeat(10) + '━'.repeat(10) + '─'.repeat(20))
+  expect((await barRows(ui))[1]).toBe('─'.repeat(10) + '━'.repeat(10) + '─'.repeat(40))
   // Columns that don't split evenly: tabs stay equal, the spare runs on as line.
-  await ui.redraw({ ...props, bodyColumns: 43 })
+  await ui.redraw({ ...props, bodyColumns: 63 })
   await ui.press({ key: 'Settings' })
-  expect((await barRows(ui))[1]).toBe('─'.repeat(30) + '━'.repeat(10) + '───')
+  expect((await barRows(ui))[1]).toBe('─'.repeat(50) + '━'.repeat(10) + '───')
 })
 
 test('the tab bar: open tab accent and bold over an accent line, closed tabs dimmer over the border colour', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: wideProps, requestId: 'margin' })
-  expect((await textsUnder(ui, 'tabs-base')).map(t => t.color)).toEqual(['claude', 'promptBorder', 'promptBorder', 'promptBorder'])
+  expect((await textsUnder(ui, 'tabs-base')).map(t => t.color)).toEqual(['claude', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder'])
   const open = await ui.find({ type: 'Text', text: 'Overview' })
   expect(open?.props).toMatchObject({ color: 'claude', bold: true })
   expect((await ui.find({ type: 'Text', text: 'History' }))?.props.color).not.toBe('claude')
 })
 
-test('names fit at 36 columns, so the default 38-column pane shows them; at 35 every tab shows its icon', async ($, on) => {
+test('names fit at 54 columns; at 53 every tab shows its icon', async ($, on) => {
   noHistory(on)
-  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 38 }, requestId: 'margin' })
-  expect((await barRows(ui))[0]).toBe('Overview  History    Git   Settings ')
-  await ui.redraw({ ...props, bodyColumns: 36 })
-  expect((await barRows(ui))[0]).toBe('Overview  History    Git   Settings ')
-  await ui.redraw({ ...props, bodyColumns: 35 })
-  expect((await barRows(ui))[0]).toBe(`   ${ICON.Overview}       ${ICON.History}       ${ICON.Git}       ${ICON.Settings}    `)
-  expect((await barRows(ui))[1]).toBe('━'.repeat(8) + '─'.repeat(27))
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 56 }, requestId: 'margin' })
+  expect((await barRows(ui))[0]).toBe('Overview  History    Git     Notes   Memory  Settings ')
+  await ui.redraw({ ...props, bodyColumns: 54 })
+  expect((await barRows(ui))[0]).toBe('Overview  History    Git     Notes   Memory  Settings ')
+  await ui.redraw({ ...props, bodyColumns: 53 })
+  const one = (icon: string) => `   ${icon}    `
+  expect((await barRows(ui))[0]).toBe([ICON.Overview, ICON.History, ICON.Git, ICON.Notes, ICON.Memory, ICON.Settings].map(one).join(''))
+  expect((await barRows(ui))[1]).toBe('━'.repeat(8) + '─'.repeat(45))
 })
 
 test('a bar never wraps: icons, then fewer tabs, all on 2 rows', async ($, on) => {
@@ -960,8 +1052,10 @@ test('a bar never wraps: icons, then fewer tabs, all on 2 rows', async ($, on) =
     expect(rows[0]).toContain(ICON.Settings)
     expect(rows[0]).not.toMatch(/Setting/)
   }
-  await ui.redraw({ ...props, bodyColumns: 8 })
-  expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.History} ${ICON.Git} ${ICON.Settings} `)
+  await ui.redraw({ ...props, bodyColumns: 12 })
+  expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.History} ${ICON.Git} ${ICON.Notes} ${ICON.Memory} ${ICON.Settings} `)
+  await ui.redraw({ ...props, bodyColumns: 7 })
+  expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.History} ${ICON.Settings} `)
   await ui.redraw({ ...props, bodyColumns: 5 })
   expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.Settings} `)
 })
@@ -970,7 +1064,7 @@ test('basic glyphs: a narrow bar shows key letters, not icons', async ($, on) =>
   noHistory(on)
   on('fs.exists', (_, e) => ({ value: String((e as any).path ?? '').endsWith('.claudzilla-basic-glyphs') }))
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 30 }, requestId: 'margin' })
-  expect((await barRows(ui))[0]).toBe('   o      h      g      s   ')
+  expect((await barRows(ui))[0]).toBe('  o    h    g    n    m    s  ')
 })
 
 test('a press on a tab switches to it', async ($, on) => {
@@ -2622,7 +2716,7 @@ test('a moved row the chat file does not hold (a tool group) leaves the highligh
 })
 
 // Three prompts 10 s apart; `stamped` says when the chat file wrote each row (by uuid or tool call id).
-const inViewSetup = (on: Parameters<TestBody>[1], stamped: (start: number) => Record<string, number>) => {
+const inViewSetup = (on: Parameters<TestBody>[1], stamped: (start: number) => Record<string, number>, aborts?: (argv: readonly string[]) => boolean) => {
   const start = Date.now() - 60_000
   const history = ['a', 'b', 'c']
     .map((display, i) => JSON.stringify({ display, timestamp: start + i * 10_000, sessionId: 'chat-1' }))
@@ -2638,6 +2732,7 @@ const inViewSetup = (on: Parameters<TestBody>[1], stamped: (start: number) => Re
   on('process.run', (_, e) => {
     runs.push(e.argv)
     if (isHistoryGrep(e.argv)) return ran(history)
+    if (aborts?.(e.argv)) throw new Error('margin: $.process.run(grep) aborted')
     const stdout = Object.entries(stamped(start))
       .filter(([id]) => e.argv.join(' ').includes(id))
       .map(([id, at]) => (id.startsWith('toolu_') ? `"id":"${id}","name":"Bash"},"uuid":"x","timestamp":"` : `"uuid":"${id}","timestamp":"`) + `${new Date(at).toISOString()}"\n`)
@@ -2736,6 +2831,23 @@ test('a row the chat file does not hold yet is looked for at most once a second'
   for (const one of [streaming, row]) await one.redraw({ ...reply, onScreen: null })
 })
 
+test('a row look a newer draw aborted is retried on the next draw, not a second later', async ($, on) => {
+  resetScrollState()
+  let aborted = 0
+  const setup = inViewSetup(on, start => ({ 'b-abort': start + 15_000 }), argv => argv.join(' ').includes('b-abort') && aborted++ === 0)
+  const row = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'UserMessage', requestId: 'b-abort',
+    props: { ...reply, onScreen: { first: 0, last: 2, of: 3 } } })
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await ui.press({ key: 'History' })
+  const color = async (text: string) => (await ui.find({ type: 'Text', text: new RegExp(`^${text}\\s*$`) }))?.props.color
+  expect(aborted).toBe(1)
+
+  await row.redraw({ ...reply, onScreen: { first: 1, last: 2, of: 3 } })
+  await setup.advance(100)
+  expect(await color('b')).toBe('claude')
+  await row.redraw({ ...reply, onScreen: null })
+})
+
 test('a row growing below the screen, as a reply streams in, redraws nothing', async ($, on) => {
   resetScrollState()
   const setup = inViewSetup(on, start => ({ 'c-grow': start + 25_000 }))
@@ -2776,6 +2888,22 @@ test('a clicked prompt stays lit until a move after its jump settles', () => {
   expect(pinHolds({ after: 1_300 }, 1_300)).toBe(true)
   expect(pinHolds({ after: 1_300 }, 1_301)).toBe(false)
   expect(pinHolds(undefined, 0)).toBe(false)
+})
+
+test("a pin holds while its jump's rows keep moving, up to a cap, and drops at the first move after a pause", () => {
+  // Landed at 1_000. The jump's rows report 100 ms apart, past the first 300 ms.
+  const landed = { timestamp: 1, after: 1_300, limit: 1_600 }
+  let pin = keepPin(landed, 1_100)
+  for (const at of [1_200, 1_300, 1_400]) pin = keepPin(pin, at)
+  expect(pin).toEqual({ timestamp: 1, after: 1_600, limit: 1_600 })
+  // The rows stopped: a move after that is the reader's.
+  expect(keepPin(pin, 1_601)).toBeUndefined()
+
+  // The reader wheels on without a pause: the pin still drops past its cap.
+  pin = landed
+  for (const at of [1_100, 1_200, 1_300, 1_400, 1_500, 1_600]) pin = keepPin(pin, at)
+  expect(pin).toBeDefined()
+  expect(keepPin(pin, 1_700)).toBeUndefined()
 })
 
 test('a jump that finds nothing drops its pin: the turn on screen stays lit', async ($, on) => {
@@ -2992,6 +3120,31 @@ test('a turn that ends on a running agent with no report drops the ASK, TAKE and
   expect(await stateText(ui)).toBe('•∙∙ waiting')
   expect(await ui.find({ type: 'Text', text: 'parsing the ask…' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'sketching a route…' })).toBeUndefined()
+})
+
+test("a message typed mid-turn shows a parsing row under ASK until Claude's next full report; a ping keeps it", async ($, on) => {
+  on('prompt.submit', (_, e) => ({ text: e.text }) as any)
+  const ui = await intentPane($, on)
+  await $.tool.call({ tool: INTENT, ...REPORT } as any)
+  await $.prompt.submit({ text: 'also this', wait: false, turnId: 't1', origin: { kind: 'composer' } } as any)
+  await ui.drawn()
+  expect(await ui.find({ type: 'Text', text: 'parsing the new message…' })).toBeDefined()
+  await $.tool.call({ tool: INTENT, now: 2 } as any)
+  await ui.drawn()
+  expect(await ui.find({ type: 'Text', text: 'parsing the new message…' })).toBeDefined()
+  await $.tool.call({ tool: INTENT, ...REPORT, wants: 'a third tab; also this' } as any)
+  await ui.drawn()
+  expect(await ui.find({ type: 'Text', text: 'parsing the new message…' })).toBeUndefined()
+})
+
+test('a turn that ends before Claude reports again drops the mid-turn parsing row', async ($, on) => {
+  on('prompt.submit', (_, e) => ({ text: e.text }) as any)
+  const ui = await intentPane($, on)
+  await $.tool.call({ tool: INTENT, ...REPORT } as any)
+  await $.prompt.submit({ text: 'also this', wait: false, turnId: 't1', origin: { kind: 'composer' } } as any)
+  await turnEnd($)
+  await ui.drawn()
+  expect(await ui.find({ type: 'Text', text: 'parsing the new message…' })).toBeUndefined()
 })
 
 test('an agent already running at the prompt holds that prompt\'s answer open too', async ($, on) => {
@@ -3216,7 +3369,7 @@ test("the next prompt swaps an answered report for placeholders, not a stopped o
   await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
   await ui.drawn()
   expect(await stateText(ui)).toBe('◐ planning')
-  expect((await footerTexts(ui)).some(t => t.text === '… steps')).toBe(true)
+  expect((await footerTexts(ui)).some(t => t.text === '░/░ steps')).toBe(true)
   for (const text of ['parsing the ask…', 'forming an opinion…', 'sketching a route…']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'a third tab' })).toBeUndefined()
   expect(await ui.find({ key: 'o:step:0' })).toBeUndefined()
@@ -3230,7 +3383,7 @@ test("placeholders wait for Claude's next report: a ping leaves them, an answer 
   await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
   await $.tool.call({ tool: INTENT, now: 2 } as any)
   await ui.drawn()
-  expect((await footerTexts(ui)).some(t => t.text === '… steps')).toBe(true)
+  expect((await footerTexts(ui)).some(t => t.text === '░/░ steps')).toBe(true)
   expect(await ui.find({ type: 'Text', text: 'sketching a route…' })).toBeDefined()
   await turnEnd($)
   await ui.drawn()
@@ -3239,7 +3392,7 @@ test("placeholders wait for Claude's next report: a ping leaves them, an answer 
   await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
   await $.tool.call({ tool: INTENT, ...REPORT, wants: 'a fourth tab' } as any)
   await ui.drawn()
-  expect((await footerTexts(ui)).some(t => t.text === '… steps')).toBe(false)
+  expect((await footerTexts(ui)).some(t => t.text === '░/░ steps')).toBe(false)
   expect(await colorOf(ui, 'a fourth tab')).toBeUndefined()
 })
 
@@ -3249,15 +3402,15 @@ test('a prompt shows planning… until Claude reports', async ($, on) => {
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await ui.drawn()
   expect(await stateText(ui)).toBe('◐ planning')
-  expect((await footerTexts(ui)).some(t => t.text === '… steps')).toBe(true)
+  expect((await footerTexts(ui)).some(t => t.text === '░/░ steps')).toBe(true)
   await $.tool.call({ tool: INTENT, ...REPORT } as any)
   await ui.drawn()
   expect(await stateText(ui)).toBe('· working')
-  expect((await footerTexts(ui)).some(t => t.text === '… steps')).toBe(false)
+  expect((await footerTexts(ui)).some(t => t.text === '░/░ steps')).toBe(false)
   expect(await countText(ui)).toBe('0/2 steps')
 })
 
-test("waiting holds USED with taking stock…, shows ◐ planning… and … steps, and swaps when the report lands", async ($, on) => {
+test("waiting holds USED with taking stock…, shows ◐ planning… and ░/░ steps, and swaps when the report lands", async ($, on) => {
   on('prompt.submit', (_, e) => ({ text: e.text }) as any)
   on('tool.call', () => ({ result: {} }) as any)
   const ui = await intentPane($, on)
@@ -3268,12 +3421,12 @@ test("waiting holds USED with taking stock…, shows ◐ planning… and … ste
   await $.tool.call({ tool: 'Read', file_path: '/proj/new.ts' } as any)
   await ui.drawn()
   expect(await stateColor(ui)).toBe('claude')
-  expect((await footerTexts(ui)).find(t => t.text === '… steps' && t.props.color)?.props.color).toBe('#808080')
+  expect((await footerTexts(ui)).find(t => t.text === '░/░ steps' && t.props.color)?.props.color).toBe('#808080')
   expect(await stateText(ui)).not.toBe('· working')
   expect(await usedPiece(ui, 'files', /old\.ts/)).toBeUndefined()
   expect(await colorOf(ui, /^USED/)).toBe('#9d7cd8')
   expect(await colorOf(ui, 'taking stock…')).toBe('#808080')
-  expect(await ui.find({ type: 'Text', text: 'sizing the job…' })).toBeUndefined()
+  expect(await inFooter(ui, '░░░░░')).toBeUndefined()
   expect(await usedPiece(ui, 'files', /new\.ts/)).toBeUndefined()
   await $.tool.call({ tool: INTENT, ...REPORT, wants: 'a fourth tab' } as any)
   await ui.drawn()
@@ -3281,9 +3434,16 @@ test("waiting holds USED with taking stock…, shows ◐ planning… and … ste
   expect(await usedPiece(ui, 'files', /^new\.ts$/)).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'taking stock…' })).toBeUndefined()
 })
-test('with Bursar on, waiting holds the meter row with sizing the job…, the report swaps in the meters, and a stop before the next report shows none', async ($, on) => {
+// A Text inside the footer Client, which a plain find in the body does not reach.
+const inFooter = async (ui: any, text: string) => {
+  await ui.resize({ columns: 53, rows: 2, in: 'footer-row' })
+  return ui.find({ type: 'Text', text, in: 'footer-row' })
+}
+test("with Bursar on, waiting holds the meter row with its skeleton, the report swaps in the meters, and a stop before the next report brings last turn's meters back", async ($, on) => {
   let t = 60_000
+  let total = '0.40'
   paletteHost(on, JSON.stringify({ experimental: { bursar: true } }), '', () => t)
+  on('process.run', (_, e) => ran(e.argv.some(a => a.endsWith('cost-trace.mjs')) ? `total list $${total}` : ''))
   on('prompt.submit', (_, e) => ({ text: e.text }) as any)
   on('tool.call', () => ({ result: {} }) as any)
   on('turn.complete', (_, e) => ({ text: e.answer }) as any)
@@ -3293,19 +3453,83 @@ test('with Bursar on, waiting holds the meter row with sizing the job…, the re
   await turnEnd($)
   await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
   await ui.drawn()
-  expect(await colorOf(ui, 'sizing the job…')).toBe('#808080')
+  expect((await inFooter(ui, '░░░░░'))?.props.color).toBe('#808080')
   t = 120_000
   await $.tool.call({ tool: INTENT, ...REPORT, wants: 'a fourth tab', estimate: { usd: 1, min: 5 } } as any)
   await ui.drawn()
-  expect([await ui.find({ type: 'Text', text: 'sizing the job…' }), !!(await ui.find({ type: 'Text', text: 'time ' }))]).toEqual([undefined, true])
+  expect([await inFooter(ui, '░░░░░'), !!(await inFooter(ui, 'time '))]).toEqual([undefined, true])
   await turnEnd($)
   t = 180_000
+  total = '0.90'
   await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
   await turnEnd($, undefined, 'aborted')
   await ui.drawn()
-  expect(await ui.find({ type: 'Text', text: 'time ' })).toBeUndefined()
+  // Last turn ran from 60 s to 120 s and cost $0.40, not the stopped turn's $0.90 or a negative time.
+  expect([!!(await inFooter(ui, '1m 00s')), !!(await inFooter(ui, '$0.40'))]).toEqual([true, true])
 })
-test('Bursar off at session start but on by the next prompt holds the meter row with sizing the job…', async ($, on) => {
+test('with Bursar on, no draw between the writes of a submit or a stop before the report drops the stacked footer', async ($, on) => {
+  let t = 60_000
+  let watch = false
+  const plain: string[] = []
+  const now: { intent?: any; turnStart?: number } = {}
+  paletteHost(on, JSON.stringify({ experimental: { bursar: true } }), '', () => t)
+  on('process.run', (_, e) => ran(e.argv.some(a => a.endsWith('cost-trace.mjs')) ? 'total list $0.40' : ''))
+  on('prompt.submit', (_, e) => ({ text: e.text }) as any)
+  on('tool.call', () => ({ result: {} }) as any)
+  on('turn.complete', (_, e) => ({ text: e.answer }) as any)
+  // The engine redraws after each write a draw read; the draw drops the meters for a report that ended before the turn began (tab-overview.tsx:471).
+  on('state.set', (_, e, next) => {
+    if (e.key === 'intent' || e.key === 'turnStart') now[e.key] = e.value as any
+    if (watch && now.intent?.ended && now.intent.estimate && now.intent.at < now.turnStart!) plain.push(e.key)
+    return next(e)
+  })
+  await paletteStart($)
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
+  await $.tool.call({ tool: INTENT, ...REPORT, estimate: { usd: 1, min: 5 } } as any)
+  await turnEnd($)
+  t = 120_000
+  watch = true
+  await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
+  await turnEnd($, undefined, 'aborted')
+  watch = false
+  expect(plain).toEqual([])
+})
+test("a spend refresh still running when a stop restores last turn's spend leaves it standing", async ($, on) => {
+  const clock = mock.clock(on, { now: 60_000 })
+  let release: (() => void) | null | undefined
+  // paletteHost without its clock.now, which the mock clock answers.
+  on('env.get', () => ({ value: '/home/me' }))
+  on('session.id', () => ({ value: 'chat-1' }))
+  on('fs.read', (_, e) => ({ value: e.path === '/home/me/claudzilla.json' ? JSON.stringify({ experimental: { bursar: true } }) : '' }))
+  on('store.keys', () => ({ value: [] }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    if (!e.argv.some(a => a.endsWith('cost-trace.mjs'))) return ran('')
+    // Held: the 30 s refresh during the stopped turn answers only after the stop.
+    return release === null ? new Promise(done => (release = () => done(ran('total list $0.90')))) : ran('total list $0.40')
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }) as any)
+  on('tool.call', () => ({ result: {} }) as any)
+  on('turn.complete', (_, e) => ({ text: e.answer }) as any)
+  await paletteStart($)
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
+  await $.tool.call({ tool: INTENT, ...REPORT, estimate: { usd: 1, min: 5 } } as any)
+  await turnEnd($)
+  await clock.advance(5_000)
+  await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
+  release = null
+  await clock.advance(30_000)
+  await turnEnd($, undefined, 'aborted')
+  release!()
+  await clock.settle()
+  await ui.drawn()
+  expect(!!(await inFooter(ui, '$0.40'))).toBe(true)
+})
+test('Bursar off at session start but on by the next prompt holds the meter row with its skeleton', async ($, on) => {
   let config = '{}'
   on('clock.now', () => ({ value: 0 }))
   on('env.get', () => ({ value: '/home/me' }))
@@ -3320,7 +3544,138 @@ test('Bursar off at session start but on by the next prompt holds the meter row 
   config = JSON.stringify({ experimental: { bursar: true } })
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await ui.drawn()
-  expect(await colorOf(ui, 'sizing the job…')).toBe('#808080')
+  expect((await inFooter(ui, '░░░░░'))?.props.color).toBe('#808080')
+})
+const stackedSteps = (done: number, total: number) => Array.from({ length: total }, (_, i) => ({ text: `step ${i}`, status: i < done ? 'completed' : 'pending' }))
+const stackedReport = { ...REPORT, steps: stackedSteps(3, 5), estimate: { usd: 14, min: 240 } }
+// A 4 minute estimate, for the tests that read the time figure in seconds.
+const quickReport = { ...stackedReport, estimate: { usd: 14, min: 4 } }
+const sendPrompt = ($: Parameters<TestBody>[0]) => $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as any)
+// Bursar on, the clock `now()`, and the cost-trace run answering `spend` (readSpend, register.tsx:331).
+const bursarPane = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], now: () => number, spend = 'total list $10.08', paneProps: any = props) => {
+  paletteHost(on, JSON.stringify({ experimental: { bursar: true } }), '', now)
+  on('prompt.submit', (_, e) => ({ text: e.text }) as any)
+  on('tool.call', () => ({ result: {} }) as any)
+  on('turn.complete', (_, e) => ({ text: e.answer }) as any)
+  on('process.run', (_, e) => ran(e.argv.some(a => a.endsWith('cost-trace.mjs')) ? spend : ''))
+  await paletteStart($)
+  return $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: paneProps, requestId: 'margin' })
+}
+const leaves = (n: any): string[] => (n.children ?? []).flatMap((c: any) => (typeof c === 'string' ? [c] : leaves(c)))
+// The rule drawn over the footer; the pane's own top rule and the hidden wide rail hold a ┬ too.
+const footerRule = async (ui: any) => {
+  return leaves(await ui.find({ key: 'footer' }))[0] as string
+}
+// One string per footer row; row i is the Box keyed `footer-row-i` (Step 3).
+const footerRows = async (ui: any, columns = 53, rows = 2) => {
+  await ui.resize({ columns, rows, in: 'footer-row' })
+  const out: string[] = []
+  const boxes = await ui.findAll({ type: 'Box', in: 'footer-row' })
+  // `in` takes a Client key only, so a row is the keyed Box inside the one Client.
+  for (let i = 0; i < rows; i++) out.push(leaves(boxes.find((b: any) => b.props.key === `footer-row-${i}`)).join(''))
+  return out
+}
+
+test('with Bursar on, the footer stacks: state and steps left, cost and time bars right', async ($, on) => {
+  let at = 1_000_000
+  const ui = await bursarPane($, on, () => at)
+  await sendPrompt($)
+  at += 178 * 60_000
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  const [a, b] = await footerRows(ui)
+  expect([a.length, b.length]).toEqual([53, 53])
+  expect(a).toMatch(/^. working │ cost  ▰{15}▱{6}  \$10\.08 \/ \$14$/)
+  expect(b).toMatch(/^3\/5 steps │ time  ▰{16}▱{5}  2h 58m \/ 4h $/)
+  expect(`${a}${b}`).not.toMatch(/~|due|over/)
+})
+test('the stacked time figure ticks while the turn runs, then freezes at the turn end with no clock', async ($, on) => {
+  let at = 1_000_000
+  const ui = await bursarPane($, on, () => at)
+  await sendPrompt($)
+  at += 42_000
+  await $.tool.call({ tool: INTENT, ...quickReport } as any)
+  await ui.drawn()
+  expect((await footerRows(ui))[1]).toContain('42.0s / 4m')
+  await ui.advance(2400)
+  expect((await footerRows(ui))[1]).toMatch(/44\.\ds \/ 4m/)
+  at += 8_000
+  await turnEnd($)
+  await ui.drawn()
+  await ui.advance(5000)
+  const ended = await footerRows(ui)
+  expect(ended[1]).toContain('50.0s / 4m')
+  expect(ended.join('')).not.toMatch(/ at /)
+})
+test("the rule's ┬ sits over the divider, also with a two-digit step count", async ($, on) => {
+  const ui = await bursarPane($, on, () => 1_000_000)
+  await sendPrompt($)
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  const rule = () => footerRule(ui)
+  const [, b] = await footerRows(ui)
+  expect([(await rule()).indexOf('┬'), b.indexOf('│')]).toEqual([11, 10]) // 3/5 steps: left column 9 wide
+  await $.tool.call({ tool: INTENT, ...stackedReport, steps: stackedSteps(10, 12) } as any)
+  await ui.drawn()
+  const [, c] = await footerRows(ui)
+  expect([(await rule()).indexOf('┬'), c.indexOf('│')]).toEqual([13, 12]) // 10/12 steps: left column 11 wide
+})
+test('an estimate with no turn start keeps one footer row and no ┬; the turn start brings two rows back', async ($, on) => {
+  const ui = await bursarPane($, on, () => 1_000_000)
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  expect(await footerRule(ui)).not.toContain('┬')
+  await sendPrompt($)
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  expect(await footerRule(ui)).toContain('┬')
+})
+test('waiting with no estimate yet: skeleton meters right, ░/░ steps left, faint', async ($, on) => {
+  const ui = await bursarPane($, on, () => 1_000_000)
+  await sendPrompt($)
+  await ui.drawn()
+  const [a, b] = await footerRows(ui)
+  expect(a.trimEnd()).toMatch(/^◐ planning │ cost  ▱+  ░░░░░ \/ ░░░$/)
+  expect(b.trimEnd()).toMatch(/^░\/░ steps  │ time  ▱+  ░░░░░ \/ ░░░$/)
+  for (const text of ['cost  ', '▱', '░░░░░', ' / ░░░']) expect((await ui.find({ type: 'Text', text, in: 'footer-row' }))?.props.color).toBe('#808080')
+})
+test('a short pane keeps both footer rows', async ($, on) => {
+  const ui = await bursarPane($, on, () => 1_000_000, 'total list $10.08', { ...props, scroll: { offset: 0, bodyRows: 12 } })
+  await sendPrompt($)
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  expect((await footerRows(ui)).length).toBe(2)
+})
+test('waiting on a background agent: row two left is blank and the time bar keeps ticking', async ($, on) => {
+  let at = 1_000_000
+  on('agent.list', () => ({ value: [{ id: 'a1', description: 'sleep', type: 'general-purpose', status: 'running' }] }) as any)
+  const ui = await bursarPane($, on, () => at)
+  await sendPrompt($)
+  at += 60_000
+  await $.tool.call({ tool: INTENT, ...quickReport } as any)
+  await turnEnd($)
+  await ui.drawn()
+  const [, b] = await footerRows(ui)
+  expect([b.slice(0, 11).trim(), b.includes('1m 00s / 4m')]).toEqual(['', true])
+  await ui.advance(2400)
+  expect((await footerRows(ui))[1]).toContain('1m 02s / 4m')
+})
+test('a stacked pane narrower than the left column keeps its rule as wide as the pane', async ($, on) => {
+  const ui = await bursarPane($, on, () => 1_000_000, 'total list $10.08', { ...props, bodyColumns: 14 })
+  await sendPrompt($)
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  expect((await footerRule(ui)).length).toBe(14)
+})
+test('no spend read: the cost row reads — / $14 with no bar, and the time bar keeps its length', async ($, on) => {
+  let at = 1_000_000
+  const ui = await bursarPane($, on, () => at, 'total list n/a')
+  await sendPrompt($)
+  at += 178 * 60_000
+  await $.tool.call({ tool: INTENT, ...stackedReport } as any)
+  await ui.drawn()
+  const [a, b] = await footerRows(ui)
+  expect([a.endsWith('— / $14'), a.includes('▰') || a.includes('▱'), /time  ▰{16}▱{5}  2h 58m \/ 4h $/.test(b)]).toEqual([true, false, true])
 })
 
 test('USED holds no placeholder on a first prompt or after a turn that used nothing', async ($, on) => {
@@ -4384,6 +4739,13 @@ test('a step change 5 s after the wheel follows at once; the wheel alone never m
   await ui.drawn()
   expect(await shown(4)).toBe(false)
   expect(await shown(5)).toBe(true)
+})
+
+test('wheel steps faster than the redraw all move STEPS, the first from the row followed', async ($, on) => {
+  const { wheel, shown } = await stepsPane($, on, 9)
+  await Promise.all([wheel(-2), wheel(-2)])
+  expect(await shown(4)).toBe(true)
+  expect(await shown(9)).toBe(false)
 })
 
 test('the wheel over STEPS stops following until the step changes or the next prompt', async ($, on) => {
@@ -6130,4 +6492,99 @@ test('every Overview rule spans the body, and no narrower cut clips it', async (
   expect(rules.map(r => r.len)).toEqual([props.bodyColumns - 7, props.bodyColumns - 7, props.bodyColumns])
   // A cut around a rule reaches out over the margins, or it trims the rule's ends.
   expect(rules.flatMap(r => r.cuts).filter(c => c.height === undefined && c.marginX !== -1)).toEqual([])
+})
+
+const MAP_JSON = JSON.stringify({ map: { '6': { min: 3.1, notice: true }, '4': { min: 1.8, notice: false } } })
+const mapHost = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], map = MAP_JSON, bursarOn = true) => {
+  let stored: any
+  paletteHost(on, JSON.stringify({ experimental: { bursar: bursarOn } }), map, () => 60_000)
+  on('process.run', () => ran(''))
+  on('turn.complete', (_, e) => ({ text: e.answer }) as any)
+  on('prompt.submit', (_, e) => ({ text: e.text }) as any)
+  on('state.set', (_, e, next) => {
+    if (e.key === 'intent') stored = e.value
+    return next(e)
+  })
+  await paletteStart($)
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } })
+  const send = async (estimate: unknown) => {
+    const out = await $.tool.call({ tool: INTENT, ...REPORT, estimate } as any)
+    await turnEnd($)
+    return out
+  }
+  const next = () => $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
+  return { send, next, stored: () => stored?.estimate }
+}
+
+test('intent: a mapped first report returns the mapped line and stores mapped minutes', async ($, on) => {
+  const h = await mapHost($, on)
+  expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'bursar: Mapped: ~3.1 min, notice.' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 3.1 })
+})
+
+test('intent: a 4-minute guess with a no-notice entry returns the no-notice line', async ($, on) => {
+  const h = await mapHost($, on)
+  expect(await h.send({ usd: 2.5, min: 4 })).toMatchObject({ result: 'bursar: Mapped: ~1.8 min, no time notice.' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 1.8 })
+})
+
+test('intent: a second turn maps its first report again', async ($, on) => {
+  const h = await mapHost($, on)
+  expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'bursar: Mapped: ~3.1 min, notice.' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 3.1 })
+  await h.next()
+  expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'bursar: Mapped: ~3.1 min, notice.' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 3.1 })
+})
+
+test('intent: a second report in the turn is raw', async ($, on) => {
+  const h = await mapHost($, on)
+  await h.send({ usd: 2.5, min: 6 })
+  expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'ok' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 6 })
+})
+
+test("intent: an unmapped first report makes the turn's later reports raw", async ($, on) => {
+  const h = await mapHost($, on)
+  expect(await h.send({ usd: 2.5, min: 13 })).toMatchObject({ result: 'ok' })
+  expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'ok' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 6 })
+})
+
+test('intent: no entry gives ok and raw minutes', async ($, on) => {
+  const h = await mapHost($, on)
+  expect(await h.send({ usd: 2.5, min: 13 })).toMatchObject({ result: 'ok' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 13 })
+})
+
+test('intent: Bursar off gives ok and raw minutes', async ($, on) => {
+  const h = await mapHost($, on, MAP_JSON, false)
+  expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'ok' })
+  expect(h.stored()).toEqual({ usd: 2.5, min: 6 })
+})
+
+for (const [name, map] of [['missing', ''], ['malformed', 'not json']]) {
+  test(`intent: a ${name} map gives ok and raw minutes`, async ($, on) => {
+    const h = await mapHost($, on, map)
+    expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'ok' })
+    expect(h.stored()).toEqual({ usd: 2.5, min: 6 })
+  })
+}
+
+for (const estimate of [{ usd: 0, min: 6 }, { usd: 2.5, min: -1 }, { usd: 2.5, min: NaN }, { usd: 2.5, min: '6' }]) {
+  test(`intent: invalid first estimate ${JSON.stringify(estimate)} gives ok, then a valid one maps`, async ($, on) => {
+    const h = await mapHost($, on)
+    expect(await h.send(estimate)).toMatchObject({ result: 'ok' })
+    expect(h.stored()).toBeUndefined()
+    expect(await h.send({ usd: 2.5, min: 6 })).toMatchObject({ result: 'bursar: Mapped: ~3.1 min, notice.' })
+    expect(h.stored()).toEqual({ usd: 2.5, min: 3.1 })
+  })
+}
+
+test('intent: a ping and a subagent report return ok', async ($, on) => {
+  const h = await mapHost($, on)
+  expect(await $.tool.call({ tool: INTENT, now: 2 } as any)).toMatchObject({ result: 'ok' })
+  expect(await $.tool.call({ tool: INTENT, ...REPORT, agentId: 'a1', estimate: { usd: 2.5, min: 6 } } as any)).toMatchObject({ result: 'ok' })
+  expect(h.stored()).toBeUndefined()
 })

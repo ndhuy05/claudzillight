@@ -9,7 +9,7 @@ import { rowsFrom } from '../hooks/settings-model'
 
 const ok = (stdout = '', exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } }) as any
 
-function host(on: Parameters<TestBody>[1], env: Record<string, string> = { CLAUDE_CONFIG_DIR: '/cfg' }, placed: boolean | (() => boolean) = true) {
+function host(on: Parameters<TestBody>[1], env: Record<string, string> = { CLAUDE_CONFIG_DIR: '/cfg' }, placed: boolean | (() => boolean) = true, links: Record<string, unknown> = {}) {
   const files: Record<string, string> = {}
   on('env.get', (_, e: any) => ({ value: env[e.name] }) as any)
   on('session.id', () => ({ value: 'chat-1' }))
@@ -25,7 +25,7 @@ function host(on: Parameters<TestBody>[1], env: Record<string, string> = { CLAUD
   on('fs.read', (_, e: any) => { if (e.path in files) return { value: files[e.path] } as any; throw new Error('ENOENT') })
   on('fs.exists', (_, e: any) => ({ value: e.path in files }) as any)
   on('fs.write', (_, e: any) => { files[e.path] = e.content ?? e.text; return { value: undefined } as any })
-  on('fs.stat', () => { throw new Error('ENOENT') })
+  on('fs.stat', (_, e: any) => { if (e.path in links) return { value: links[e.path] } as any; throw new Error('ENOENT') })
   mock.clock(on, { now: 0 })
   return files
 }
@@ -150,6 +150,14 @@ test('edits posted in one frame are both saved, in order', async ($, on) => {
   expect(JSON.parse(files['/cfg/claudzilla.json'] as string)).toEqual({ folio: { hideEditDiff: false }, rulesGuard: { subjectMax: 40 } })
   await ui.post({ edits: [{ seq: 2, path: 'rulesGuard.subjectMax', value: 60 }] })
   expect(JSON.parse(files['/cfg/claudzilla.json'] as string).rulesGuard.subjectMax).toBe(40)
+})
+test('a symlinked claudzilla.json takes the edit, and the link stays', async ($, on) => {
+  const files = host(on, { CLAUDE_CONFIG_DIR: '/cfg' }, true, { '/cfg/claudzilla.json': { isLink: true, realPath: '/dotfiles/claudzilla.json' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const ui = await mount($)
+  await ui.post({ edits: [{ seq: 1, path: 'folio.hideEditDiff', value: false }] })
+  expect(JSON.parse(files['/dotfiles/claudzilla.json'] as string)).toEqual({ folio: { hideEditDiff: false } })
+  expect(files['/cfg/claudzilla.json']).toBeUndefined()
 })
 test('a key in the Client reaches the file', async ($, on) => {
   const files = host(on)

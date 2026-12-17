@@ -31,6 +31,20 @@ export const DESCRIBE: Omit<Row, 'section'>[] = [
   "machineOnly": false
  },
  {
+  "path": "rulesGuard.rules.hookBypass",
+  "kind": "choice",
+  "choices": [
+   "ask",
+   "deny",
+   "remind",
+   "off"
+  ],
+  "default": "ask",
+  "description": "git commit --no-verify or -n, and git push --no-verify, wait for your Yes, because they skip the repo's git hooks.",
+  "applies": "now",
+  "machineOnly": false
+ },
+ {
   "path": "rulesGuard.rules.pushVerify",
   "kind": "choice",
   "choices": [
@@ -79,6 +93,19 @@ export const DESCRIBE: Omit<Row, 'section'>[] = [
   ],
   "default": "deny",
   "description": "A commit subject longer than subjectMax, or without one of commitTypes, is held.",
+  "applies": "now",
+  "machineOnly": false
+ },
+ {
+  "path": "rulesGuard.rules.writing",
+  "kind": "choice",
+  "choices": [
+   "remind",
+   "deny",
+   "off"
+  ],
+  "default": "remind",
+  "description": "A commit message, gh pr or gh issue body, or .md edit that breaks writing.md gets a reminder. Set deny to hold the commit or body.",
   "applies": "now",
   "machineOnly": false
  },
@@ -216,6 +243,18 @@ export const DESCRIBE: Omit<Row, 'section'>[] = [
   ],
   "default": "on",
   "description": "Specs and plans under docs/chancery/ or docs/superpowers/ are added to .git/info/exclude when the repo tracks none.",
+  "applies": "now",
+  "machineOnly": false
+ },
+ {
+  "path": "rulesGuard.rules.nearLimit",
+  "kind": "choice",
+  "choices": [
+   "ask",
+   "continue"
+  ],
+  "default": "ask",
+  "description": "Bursar: continue gives a notice, not a Decision, for a job that will not fit the limit, and Claude wraps up near the limit. ask keeps the Decision.",
   "applies": "now",
   "machineOnly": false
  },
@@ -452,5 +491,13 @@ export const EXPERIMENTAL = [
   "default": true,
   "since": "1.8",
   "defaultSince": "1.9"
+ },
+ {
+  "id": "vigil",
+  "description": "Warns when a fact in the chat may be stale, so a volatile fact is re-checked before it is claimed or acted on.",
+  "on": true,
+  "default": false,
+  "since": "1.12",
+  "defaultSince": null
  }
 ]

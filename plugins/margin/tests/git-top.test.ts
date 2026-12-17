@@ -4,6 +4,8 @@ import Row from '../hooks/row'
 import Divider from '../hooks/divider'
 import { fileKey } from '../hooks/git-data'
 import { BAR_ROWS } from '../hooks/register'
+import { normal } from '../hooks/explorer-load'
+import { keyMatching, pathText } from './explorer-helpers'
 
 // A process.run result with `stdout`.
 const ran = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -1205,6 +1207,49 @@ test('description: Markdown drawn as rows, numbers in the claude colour, 3 rows,
   expect(await ui.find({ type: 'Button', key: 'm:all:DESCRIPTION' })).toBeDefined()
 })
 
+test('description: code in a heading draws bold, code in link text keeps the code colour', async ($, on) => {
+  quiet(on)
+  withPr(on, repoOn('a'), [prJson()], viewJson({ body: '## Intro `a.ts`\n\n[`b.ts`](https://x.io)' }))
+  const ui = await openPr($)
+  const t = await ui.find({ type: 'Text', text: /^a\.ts$/ })
+  expect(t?.props.bold).toBe(true)
+  expect(t?.props.color).toBe('permission')
+  expect((await ui.find({ type: 'Text', text: /^b\.ts$/ }))?.props.color).toBe('permission')
+})
+
+test('description: a link to a file draws as text, with no button', async ($, on) => {
+  quiet(on)
+  withPr(on, repoOn('a'), [prJson()], viewJson({ body: 'See [the note](docs/note.md) now.' }))
+  const ui = await openPr($)
+  expect(await ui.find({ type: 'Text', text: 'the note' })).toBeDefined()
+  expect(await keyMatching(ui, /:link:/)).toBeUndefined()
+})
+
+test('description: a fence draws as a framed card with a Copy that copies its body', async ($, on) => {
+  quiet(on)
+  const copied: string[] = []
+  on('ui.copy', (_, e) => (copied.push(e.text), { value: { isCopied: true } }) as any)
+  withPr(on, repoOn('a'), [prJson()], viewJson({ body: '```sh\nnpm test\n```' }))
+  const ui = await openPr($)
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toEqual(expect.arrayContaining(['╭─ ', '╰']))
+  expect((await ui.find({ type: 'Code' }))?.props.source).toBe('npm test')
+  expect((await ui.find({ type: 'Text', text: '⧉ Copy' }))).toBeDefined()
+  await ui.press({ key: 'm:code:0' })
+  await ui.redraw()
+  expect(copied).toEqual(['npm test'])
+  expect(await ui.find({ type: 'Text', text: '✓ Copied' })).toBeDefined()
+})
+
+test('description: show all keeps each fence Copy key unique', async ($, on) => {
+  quiet(on)
+  withPr(on, repoOn('a'), [prJson()], viewJson({ body: `\`\`\`sh\nnpm test\n\`\`\`\n\n${LONG}` }))
+  const ui = await openPr($)
+  await ui.press({ key: 'm:all:DESCRIPTION' })
+  expect(await ui.find({ type: 'Button', key: 's:code:0' })).toBeDefined()
+  const keys = (await ui.findAll({ type: 'Button' })).map(b => b.key)
+  expect(new Set(keys).size).toBe(keys.length)
+})
+
 test('checks failed first; heading N of M passed', async ($, on) => {
   quiet(on)
   withPr(on, repoOn('a'), [prJson({ statusCheckRollup: [checkRun('a-ok', 'SUCCESS'), checkRun('b-run', ''), checkRun('c-bad', 'FAILURE')] })])
@@ -1940,6 +1985,69 @@ test('commit card: long refs share the info column, cut with … at its end, so 
   expect(await ui.find({ type: 'Text', text: '+105' })).toBeDefined()
 })
 
+test('commit rows draw while their cards’ counts are read; the counts show once read', async ($, on) => {
+  quiet(on)
+  const held: (() => void)[] = []
+  const stat = `\x1e${A}\n\n 2 files changed, 80 insertions(+), 4 deletions(-)\n`
+  on('process.run', (_, e) => (e.argv.includes('--shortstat') ? new Promise(done => held.push(() => done(ran(stat)))) : ran(commitsRepo([logLine(A, 'feat: one')], [A])(e.argv) ?? '')) as any)
+  const ui = await mount($)
+  expect(await rowText(ui, /one$/)).toBeDefined()
+  expect(held.length).toBe(1)
+  held[0]!()
+  await ui.drawn()
+  await hover(ui, `c:${A}`)
+  expect(await ui.find({ type: 'Text', text: '+80' })).toBeDefined()
+})
+
+test('a wheel notch over COMMITS reads no counts: the first read takes the rows a screen past those drawn', async ($, on) => {
+  quiet(on)
+  const shas = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0').repeat(20))
+  const reads: string[][] = []
+  on('process.run', (_, e) => {
+    const asked = e.argv.filter(arg => /^\d{40}$/.test(arg))
+    if (!e.argv.includes('--shortstat')) return ran(commitsRepo(shas.map((sha, i) => logLine(sha, `feat: c${i}`)), [])(e.argv) ?? '')
+    reads.push(asked)
+    return ran(asked.map(sha => `\x1e${sha}\n\n 1 file changed, 1 insertion(+)\n`).join(''))
+  })
+  const ui = await mount($)
+  await wheel($, 1, 5)
+  await ui.drawn()
+  expect(reads.length).toBe(1)
+  expect(reads[0]).toContain(shas[30])
+})
+
+for (const exit of [0, 1])
+  test(`a counts read that ${exit ? 'fails' : 'answers for no commit'} draws nothing again of its own`, async ($, on) => {
+    quiet(on)
+    let reads = 0
+    on('process.run', (_, e) => (e.argv.includes('--shortstat') ? (reads++, ran('', exit)) : ran(commitsRepo([logLine(A, 'feat: one')], [A])(e.argv) ?? '')))
+    const ui = await mount($)
+    await ui.drawn()
+    const settled = reads
+    await new Promise(done => setTimeout(done, 50))
+    await ui.drawn()
+    expect(settled).toBeGreaterThan(0)
+    expect(reads).toBe(settled)
+  })
+
+test('commit card: the bold branch follows a branch switch', async ($, on) => {
+  quiet(on)
+  let branch = 'b'
+  on('process.run', (_, e) => ran(git(repoOn(branch, { log: `${logLine(A, 'feat: one', 'refs/heads/b, refs/heads/x')}\n` }))(e.argv) ?? ''))
+  const ui = await mount($)
+  const bold = async (name: string) => {
+    await hover(ui, `c:${A}`)
+    const { card, find } = await cardTexts(ui, `c:${A}`)
+    return find(card, n => n.type === 'Text' && [n.children ?? n.props?.children].flat().join('') === name)[0]?.props.bold
+  }
+  expect(await bold('b')).toBe(true)
+  expect(await bold('x')).toBeFalsy()
+  branch = 'x'
+  await $.tool.call({ tool: 'Bash', command: 'git switch x' })
+  expect(await bold('x')).toBe(true)
+  expect(await bold('b')).toBeFalsy()
+})
+
 test('commit card: the current branch in refs is bold, its name drawn as any other, as in the branch modal', async ($, on) => {
   quiet(on)
   on('process.run', (_, e) => ran(commitsRepo([logLine(A, 'feat: one', 'HEAD -> refs/heads/b')], [A])(e.argv) ?? ''))
@@ -1995,6 +2103,53 @@ test('commit modal: DESCRIPTION from the body; none without a body', async ($, o
   await tap(ui, `c:${A}`)
   expect(await ui.find({ type: 'Text', text: 'DESCRIPTION' })).toBeUndefined()
 })
+
+test('commit modal: a table in DESCRIPTION draws its rule in promptBorder', async ($, on) => {
+  quiet(on)
+  on('process.run', (_, e) => ran(showRepo([A], 'feat: one\n\n| name | value |\n|---|---|\n| x | y |\n')(e.argv) ?? ''))
+  const ui = await mount($)
+  await tap(ui, `c:${A}`)
+  expect((await ui.find({ type: 'Text', text: /^─{15}$/ }))?.props.color).toBe('promptBorder')
+})
+
+// Opens the PR or commit modal on `body`, then its DESCRIPTION whole in the stacked modal.
+const openBody = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], kind: string, body: string) => {
+  quiet(on)
+  if (kind === 'PR') withPr(on, repoOn('a'), [prJson()], viewJson({ body }))
+  else on('process.run', (_, e) => ran(showRepo([A], `feat: one\n\n${body}\n`)(e.argv) ?? ''))
+  const ui = await mount($)
+  await tap(ui, kind === 'PR' ? 'pr' : `c:${A}`)
+  const start = performance.now()
+  await ui.press({ key: 'm:all:DESCRIPTION' })
+  return { ui, open: performance.now() - start }
+}
+
+for (const kind of ['PR', 'commit']) {
+  // Timed against its own show all, which must lay the body out, so the machine's speed cancels out.
+  test(`${kind} modal: a wheel step in a long DESCRIPTION does not lay out or draw it whole again`, async ($, on) => {
+    const body = Array.from({ length: 1500 }, (_, i) => `- **item ${i + 1}** with \`code\`, a [link](https://x.io) and enough words`).join('\n')
+    const { ui, open } = await openBody($, on, kind, body)
+    const start = performance.now()
+    for (let i = 0; i < 2; i++) {
+      await wheel($, 1, 10)
+      await ui.redraw()
+    }
+    const steps = performance.now() - start
+    expect(await ui.find({ type: 'Text', text: ' 2 more ' })).toBeDefined()
+    expect(steps).toBeLessThan(open)
+  })
+
+  test(`${kind} modal: a resized pane wraps an open DESCRIPTION again`, async ($, on) => {
+    const { ui } = await openBody($, on, kind, 'word '.repeat(200))
+    const widest = async (of: Ui) => Math.max(...(await of.findAll({ type: 'Text', text: /^(word ?)+$/ })).map(t => t.text.length))
+    const before = await widest(ui)
+    await ui.unmount()
+    const narrower = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 50 }, requestId: 'margin' })
+    const after = await widest(narrower)
+    expect(after).toBeGreaterThan(0)
+    expect(after).toBeLessThan(before)
+  })
+}
 
 test('commit modal: FILES with N total and counts, middle-cut paths', async ($, on) => {
   quiet(on)

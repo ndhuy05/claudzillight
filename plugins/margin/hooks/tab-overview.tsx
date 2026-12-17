@@ -2,11 +2,12 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { AgentRow, Modal, Spawn, Step, Take } from '../types'
-import { footerRow } from './footer'
-import { meterEstimate, meterPieces } from './meters'
+import { footerRow, leftColumn, stackedFooter } from './footer'
+import { meterEstimate } from './meters'
 import type { FooterProps, FooterState } from './footer'
 import { printable } from './git-data'
-import { DIMMED, EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, PAD, PILL_CAPS, SCOPE, TYPES, USE_KINDS, card as kitCard, clock, contentFrame, capped, counted, cues, drawLayer, emptyNote, fade, fadeBg, fit, heading, kv as kitKv, modalFrame, modalZone, readersOf, stackFrame, row as kitRow, rowHovers, toPieces, colWidth, zoneWindow } from './kit'
+import { ownTab } from './own-tabs'
+import { DIMMED, EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, LIT, PAD, PILL_CAPS, SCOPE, TYPES, USE_KINDS, card as kitCard, clock, contentFrame, capped, counted, cues, drawLayer, emptyNote, fade, fadeBg, fit, heading, kv as kitKv, modalFrame, modalZone, readersOf, stackFrame, row as kitRow, rowHovers, toPieces, colWidth, zoneWindow } from './kit'
 import type { Layer, LayerCtx, Piece, RowCtx, TabCtx, TabDraw, UseKind, Zone } from './kit'
 
 const intent = atom({ plugin: 'margin', key: 'intent' } as const, EMPTY_INTENT)
@@ -136,15 +137,24 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
   const { Box, Button, Link, Text } = ctx.el
   const { props } = ctx
   const drawn: Zone[] = []
-  const stored = await read($, intent)
+  // One batch, every read before the hover state clears: a press or a second draw in an await would find it empty.
+  const [stored, about, sparks, open, modalNow, usedNow, pointer, following, storedSteps, bursarNow, since, spendNow] = await Promise.all([
+    read($, intent),
+    read($, overview),
+    read($, spawns),
+    read($, expanded),
+    read($, modal),
+    read($, used),
+    read($, rowPointer),
+    read($, stepsFollow),
+    read($, stepsTop),
+    read($, bursar),
+    read($, turnStart),
+    read($, spend),
+  ])
   // Last turn's report is not this turn's: until Claude reports, ASK, TAKE, PLAN and USED hold placeholders.
   const shown = stored.waiting && !stored.agents ? { ...stored, wants: '', take: undefined, steps: [], estimate: undefined } : stored
-  const about = await read($, overview)
-  const sparks = await read($, spawns)
   const agentRows = hang(shown.steps, sparks, shown.turn ?? -1)
-  const open = await read($, expanded)
-  const modalNow = await read($, modal)
-  const usedNow = await read($, used)
   const usedShown = shown.waiting ? (shown.agents ? (usedNow.last ?? {}) : {}) : usedNow.kinds
   const width = props.bodyColumns - 2 * PAD
   // A later read keeps SESSION and TOPIC as they were, its words on their headers; TOPIC's replaces show all.
@@ -196,10 +206,6 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
   const usedEntry = usedKind && usedShown[usedKind]
   // Dim behind what is drawn: a stored modal with nothing to show is not open.
   const dimmed = topicsOpen || !!(usedKind && usedEntry)
-  // Every read before the hover state clears: a press or a second draw in an await would find it empty.
-  const pointer = await read($, rowPointer)
-  const following = await read($, stepsFollow)
-  const storedSteps = await read($, stepsTop)
   const cwd = usedEntry ? await $.session.cwd().catch(() => '') : ''
   const home = usedEntry ? await $.env.get('HOME').catch(() => undefined) : undefined
   const spans = hv.spans
@@ -246,8 +252,11 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
   const ask = shown.wants || (pending ? 'parsing the ask…' : '')
   const take = shown.take
   const takeText = take ? `${TAKE_MARK[take.stance][0]} ${take.label}${take.why ? `, ${take.why}` : ''}` : pending ? 'forming an opinion…' : ''
+  // A message typed mid-turn waits under ASK until Claude's next full report takes it in.
+  const newMessage = !!shown.midTurn && !!shown.wants
+  const askRows = wrapRows(ask, Math.max(1, width - LABEL)) + (newMessage ? 1 : 0)
   // ASK and TAKE as wrapped: the divider goes no lower than TAKE's last row over the footer.
-  const reportRows = wrapRows(ask, Math.max(1, width - LABEL)) + (takeText ? 1 + wrapRows(takeText, Math.max(1, width - LABEL)) : 0)
+  const reportRows = askRows + (takeText ? 1 + wrapRows(takeText, Math.max(1, width - LABEL)) : 0)
   // TOPIC shows the latest topic; "show all" opens the rest in a modal, newest first.
   const latest = about.topics.at(-1)
   const latestRows = latest ? wrapRows(latest, Math.max(1, width - 2)) : loading ? 1 : 0
@@ -397,16 +406,28 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
         }
         const main = <Text wrap="truncate-end">{pieces}</Text>
         const web = kind === 'web' && sourceFor(name) !== 'search'
+        // Only a note or a memory has a view here: its own tab.
+        const path = (kind === 'files' || kind === 'memory') && ownTab(name) ? name : undefined
         if ((kind === 'files' || kind === 'memory') && Client) {
           const key = `o:${layer}:use:${i}`
+          if (path) hv.acts[key] = () => $.margin.show({ path })
           const left = toPieces([<Text color="promptBorder">{` ${glyph}`}</Text>, ...pieces])
           return (
-            <Box key={`${key}:box`} flexDirection="column" height={1}>
+            // Keyed, its own hover scope: unkeyed, it would light whenever the pointer is anywhere in the modal.
+            <Box key={`${key}:box`} flexDirection="column" height={1} {...(path && { hover: { backgroundColor: LIT } })}>
               <Client key={`row:${key}`} module="./row.tsx" height={1} props={{ left, right: hint ? toPieces(<Text color={HUD.faint}>{hint}</Text>) : [] }} />
             </Box>
           )
         }
-        const target = web ? <Link href={name}>{main}</Link> : main
+        const target = web ? (
+          <Link href={name}>{main}</Link>
+        ) : path ? (
+          <Button key={`${layer}:use:${i}`} plain onPress={() => $.margin.show({ path })}>
+            {main}
+          </Button>
+        ) : (
+          main
+        )
         return (
           <Box justifyContent="space-between" gap={2}>
             {/* A Text's trailing space beside a sibling is dropped, so the gap holds the glyph's space. */}
@@ -447,13 +468,12 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
   }
   // The body never scrolls (nothing in it stays pinned): STEPS gets the rows left under TAKE, its cues included.
   // TOPICS' header, zone and divider, ASK, TAKE and their rules, the footer.
-  const bursarNow = await read($, bursar)
-  const since = await read($, turnStart)
   // Last turn's report, back after a stop before Claude reported, ended before this turn began: its meters would run backwards.
   const est = shown.ended && shown.at < since ? undefined : meterEstimate(shown, bursarNow)
-  // Bursar asks every report for an estimate: until this turn's report comes, the meter row holds a placeholder.
+  // Bursar asks every report for an estimate: until this turn's report comes, the footer's right side holds a placeholder.
   const sizing = !est && pending && bursarNow
-  const meterRows = est || sizing ? 2 : 0
+  const stacked = !!(est && since > 0) || sizing
+  const meterRows = stacked ? 1 : 0
   const roomLeft =
     props.scroll.bodyRows - meterRows - (hasReport ? 2 : 0) - (zoned ? 2 + latestRows : 0) - sessionRows - reportRows - 1
   // USED under STEPS: its rule and a row per kind, only while STEPS keep 3 rows.
@@ -466,7 +486,6 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
   const from = props.scroll.bodyRows - 2 - meterRows - usedRows - stepRoom
   // The tab-body row each drawn label sits on, counted down the column; PLAN's and USED's come from STEPS.
   const askAt = sessionRows + (hasAbout ? 2 + latestRows : 0)
-  const askRows = wrapRows(ask, Math.max(1, width - LABEL))
   const takeAt = askAt + askRows + 1
   const takeRows = takeText ? wrapRows(takeText, Math.max(1, width - LABEL)) : 0
   // The rule row under ASK, or under TAKE when there is one.
@@ -515,45 +534,34 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
       ? [<Box key="topic" paddingLeft={2} flexShrink={0} height={1} overflow="hidden">{dimText(dimFor(sessionRows + 1), HUD.faint, 'naming the thread…')}</Box>]
       : []
   const right = shown.waiting
-    ? shown.agents ? [] : [{ text: '… steps', color: HUD.faint }]
+    ? shown.agents ? [] : [{ text: '░/░ steps', color: HUD.faint }]
     : shown.steps.length
       ? [{ text: `${done}`, color: 'claude' }, { text: '/', color: HUD.faint }, { text: `${shown.steps.length}`, color: 'claude' }, { text: ' steps', color: HUD.faint }]
       : []
   const now = await $.clock.now()
-  const footerProps: FooterProps = { state, color: stateColor, since, now, over: TYPES.fix, ...(est && since > 0 && !shown.ended && { due: { at: since + est.min * 60000, label: clock(since + est.min * 60000) } }), ...(shown.ended && { at: shown.at, end: clock(shown.at) }), right, faint: HUD.faint, clockColor: HUD.clock }
+  const colours = { label: HUD.label, note: HUD.note, track: HUD.track, rampLow: HUD.rampLow, rampHigh: HUD.rampHigh, rampHot: HUD.rampHot, fix: TYPES.fix }
+  const footerProps: FooterProps = {
+    state, color: stateColor, since, now,
+    ...(shown.ended && { at: shown.at, end: clock(shown.at) }),
+    // Stacked, row two's left is blank while agents run, as the right side is when waiting on them.
+    right: stacked && state === 'waiting' ? [] : right, faint: HUD.faint, clockColor: HUD.clock,
+    ...(stacked && { stacked: est && since > 0 ? { cost: { spent: spendNow.turn === shown.turn ? spendNow.usd : null, est: est.usd }, time: { est: est.min * 60_000 }, colours } : { sizing: true as const, colours: { ...colours, label: HUD.faint, note: HUD.faint, track: HUD.faint } } }),
+  }
   // Without a Client the row is drawn once, at the first frame.
   const footer =
     Client ? (
-      <Client key="footer-row" module="./footer.tsx" height={1} props={footerProps} />
+      <Client key="footer-row" module="./footer.tsx" height={stacked ? 2 : 1} props={footerProps} />
+    ) : stacked ? (
+      stackedFooter(ctx.el, footerProps, 0, now, width)
     ) : (
       footerRow(ctx.el, footerProps, 0, now, width)
     )
   // The footer, pinned at the pane bottom: one place whether a report, TOPIC or both show.
-  const spendNow = await read($, spend)
-  const meters = est && since > 0 && meterPieces(
-    width,
-    { spent: spendNow.turn === shown.turn ? spendNow.usd : null, est: est.usd },
-    { spent: ((shown.ended ? shown.at : now) - since) / 60000, est: est.min },
-    { label: HUD.label, note: HUD.note, track: HUD.track, border: 'promptBorder', rampLow: HUD.rampLow, rampHigh: HUD.rampHigh, rampHot: HUD.rampHot, fix: TYPES.fix },
-  )
+  const divider = leftColumn(state, footerProps.right.reduce((n, x) => n + x.text.length, 0)) + 1
   const statusRow = (
     <Box key="footer" flexDirection="column" flexShrink={0}>
-      {(meters || sizing) && (
-        <>
-          <Box marginX={-PAD}>
-            <Text color="promptBorder">{'╌'.repeat(width + 2 * PAD)}</Text>
-          </Box>
-          {meters ? (
-            <Box>{meters.map((m, i) => <Text key={i} color={m.color}>{m.text}</Text>)}</Box>
-          ) : (
-            <Box justifyContent="center">
-              <Text color={HUD.faint}>sizing the job…</Text>
-            </Box>
-          )}
-        </>
-      )}
       <Box marginX={-PAD}>
-        <Text color="promptBorder">{'─'.repeat(width + 2 * PAD)}</Text>
+        <Text color="promptBorder">{stacked ? ('─'.repeat(divider + PAD) + '┬' + '─'.repeat(Math.max(0, width + 2 * PAD - divider - PAD - 1))).slice(0, width + 2 * PAD) : '─'.repeat(width + 2 * PAD)}</Text>
       </Box>
       {footer}
     </Box>
@@ -602,7 +610,12 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
               ...(ask ? [<Box key="topicRule" marginX={-PAD}>{dimText(dimFor(sessionRows + 1 + latestRows), 'promptBorder', '─'.repeat(width + 2 * PAD))}</Box>] : []),
             ]}
             {ask && [
-              labelled('ASK', ask, shade(), dimFor(askAt, askRows, 'ASK')),
+              labelled('ASK', ask, shade(), dimFor(askAt, askRows - (newMessage ? 1 : 0), 'ASK')),
+              newMessage && (
+                <Box key="newMessage" paddingLeft={LABEL}>
+                  {dimText(dimFor(askAt + askRows - 1, 1, 'ASK'), HUD.faint, fit('parsing the new message…', Math.max(1, width - LABEL)))}
+                </Box>
+              ),
               takeText && partRule('TAKE', askAt + askRows),
               pending && labelled('TAKE', takeText, shade(), dimFor(takeAt, takeRows, 'TAKE')),
               pending && partRule('STEPS', ruleAt),
@@ -646,12 +659,13 @@ export async function draw($: EngineInterface, ctx: OverviewCtx): Promise<TabDra
                       const stepsEnd = zoneWindow(rows.length, Infinity, stepRoom).top
                       drawn.push({
                         tab: 'Overview', kind: 'list', from, to: from + Math.min(rows.length, stepRoom), offset: props.scroll.offset,
-                        // From the row drawn: following may have scrolled past the offset stored.
+                        // While following, from the row drawn: it may be past the offset stored. Then from the offset, as steps may beat the redraw.
                         wheel: async by => {
                           const now = await $.clock.now()
+                          let followed = false
                           await update($, stepsScrolledAt, () => now)
-                          await update($, stepsFollow, () => false)
-                          await update($, stepsTop, () => Math.max(0, Math.min(w.top + by, stepsEnd)))
+                          await update($, stepsFollow, was => ((followed = was), false))
+                          await update($, stepsTop, top => Math.max(0, Math.min((followed ? w.top : Math.min(top, stepsEnd)) + by, stepsEnd)))
                         },
                       })
                       const stepCues = cues(ctx.el, 'steps', width - LABEL, w, setSteps, true, false)

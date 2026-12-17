@@ -22,6 +22,7 @@ const LAYERS: Layer[] = ['local', 'shared', 'machine']
 export const SMALL_TABLE: Row[] = [
   { path: 'hud.layout', section: 'STATUS LINE', kind: 'choice', choices: ['full', 'compact'], default: 'compact', description: 'compact is 3 rows on a wide terminal; full is 6 rows with a rule between the groups.', applies: 'next status line redraw', machineOnly: true },
   { path: 'folio.hideEditDiff', section: 'FOLIO', kind: 'bool', default: true, description: 'Folds edits into one row with counts; ctrl+o shows the full diffs.', applies: 'next session', machineOnly: false },
+  { path: 'folio.hideLastAsk', section: 'FOLIO', kind: 'bool', default: false, description: 'The start card shows the folder, not your last ask here.', applies: 'next session', machineOnly: false },
 ]
 
 // Mirrors what the real readers accept (rules-guard.mjs PARAMS).

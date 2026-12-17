@@ -2,7 +2,7 @@ import type { ClientModule, ClientSurface, JsonValue } from 'claude-code'
 
 import { live, pending as pendingRows, shown as shownValue, step } from './settings-keys'
 import type { Input, State } from './settings-keys'
-import { block, choiceAt, footer, header, HINTS, CARD, cardPlacement, cardWidth, DETAIL_LABEL_W, detailRows, entries, FOOTER, isPending, NOTICE_COL, rowLayout, scrollReveal, wrapLines } from './settings-layout'
+import { block, choiceAt, footer, header, HINTS, CARD, cardPlacement, cardWidth, DETAIL_LABEL_W, detailRows, entries, FOOTER, isPending, rowLayout, scrollReveal, valueColOf, wrapLines } from './settings-layout'
 import type { BodyProps, Entry, Span, View } from './settings-layout'
 import type { Row, Section } from './settings-model'
 
@@ -21,6 +21,7 @@ const Body = (props: BodyProps, surface: ClientSurface<S>) => {
   const { palette, views, split } = props
   const all = entries(props.rows)
   const { left, width } = block(surface.columns)
+  const column = valueColOf(props.rows, width)
   const first = props.rows[0]
   const init: S = { sel: first ? first.path : '', off: 0, seq: props.ack, edits: [], note: null, wheelSeq: props.wheel.seq, keySeq: props.keys.seq }
   const current = (): S => live(surface.state ?? init, props.ack) as S
@@ -32,7 +33,7 @@ const Body = (props: BodyProps, surface: ClientSurface<S>) => {
   const pointedAt = (o: number, x: number, y: number, st: S) => {
     const entry = y >= 2 && y < 2 + height ? all[o + y - 2] : undefined
     if (entry?.kind !== 'row') return undefined
-    const lay = rowLayout(entry.row, { value: shownValue(entry.row.path, props, st), start: viewOf(entry.row, views).start, selected: false, pending: false }, width)
+    const lay = rowLayout(entry.row, { value: shownValue(entry.row.path, props, st), start: viewOf(entry.row, views).start, selected: false, pending: false }, width, column)
     return { row: entry.row.path, choice: choiceAt(lay, x - left) }
   }
   // Kept from the first draw, so no wheel tick waits on a first key or move; each new tick moves the window once.
@@ -94,7 +95,7 @@ const Body = (props: BodyProps, surface: ClientSurface<S>) => {
     const entry = e.y >= 2 && e.y < 2 + height ? all[off + e.y - 2] : undefined
     // Laid out as drawn, so a number's ‹ › stay under the pointer once shown.
     const choiceOf = (row: Row) =>
-      choiceAt(rowLayout(row, { value: shownValue(row.path, props, st), start: viewOf(row, views).start, selected: looksSelected(row, st), pending: false }, width), e.x - left)
+      choiceAt(rowLayout(row, { value: shownValue(row.path, props, st), start: viewOf(row, views).start, selected: looksSelected(row, st), pending: false }, width, column), e.x - left)
     if (e.type === 'down' && e.button === 'left' && entry?.kind === 'row') {
       // The click is where the pointer is, even when no move came first (the wheel moved the rows under it).
       const choice = choiceOf(entry.row)
@@ -136,7 +137,7 @@ const Body = (props: BodyProps, surface: ClientSurface<S>) => {
   const rowBox = (row: Row) => {
     const view = seen(row)
     const selected = looksSelected(row, state)
-    const lay = rowLayout(row, { value: view.value, start: view.start, selected, pending: isPending(row, view) }, width)
+    const lay = rowLayout(row, { value: view.value, start: view.start, selected, pending: isPending(row, view) }, width, column)
     const pointed = state.hover?.row === row.path ? state.hover.choice : undefined
     let col = 0
     const parts: JSX.Element[] = []
@@ -220,7 +221,7 @@ const Body = (props: BodyProps, surface: ClientSurface<S>) => {
     <Box flexDirection="column" marginLeft={left} width={width} {...(surface.rows > 0 && { height: surface.rows })}>
       <Box height={1} width={width} overflow="hidden">
         <Text bold color={palette.label} wrap="truncate-end">{head.title}</Text>
-        {head.notice && <Text color="warning">{' '.repeat(NOTICE_COL - head.title.length)}{head.notice}</Text>}
+        {head.notice && <Text color="warning">{' '.repeat(head.col - head.title.length)}{head.notice}</Text>}
         {head.version && <Box flexGrow={1} justifyContent="flex-end"><Text color={palette.label}>{head.version}</Text></Box>}
       </Box>
       {cue('↑', above)}
