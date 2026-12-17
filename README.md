@@ -6,7 +6,7 @@ My customizations on top of [claudzilla](https://github.com/HT0710/claudzilla). 
 
 | part | change |
 |---|---|
-| Theme | OpenCode colours (`theme.json`, installed as `custom:opencode`) |
+| Theme | OpenCode colours (`theme.json`, installed as `custom:claudzillight`) |
 | Palette | OpenCode accents for the plugins (`claudzilla.json`, merged into `~/.claude/claudzilla.json`) |
 | Status line | `statusline/hud-data.mjs` and `statusline/hud-filter.pl`: compact layout, gray path, white model, amber effort, no email or session name |
 | margin | Own copy: tabs across the top in a two-row underline bar (Overview, History, Git, Settings), a Settings tab in place of the chamberlain pane, Material Design icons, History without slash commands; no Explorer, Worlds, Guide or Usage tab |

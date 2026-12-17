@@ -54,7 +54,9 @@ fs.writeFileSync(dst+".tmp",JSON.stringify(merge(read(mine),read(dst)),null,2)+"
 
 # After claudzilla's installer, which can rebuild themes/ and drop a link added before it.
 mkdir -p "$DEST/themes"
-link "$HERE/theme.json" "$DEST/themes/opencode.json"
+link "$HERE/theme.json" "$DEST/themes/claudzillight.json"
+# The theme was named opencode before.
+[ "$(readlink "$DEST/themes/opencode.json" 2>/dev/null)" = "$HERE/theme.json" ] && rm "$DEST/themes/opencode.json"
 
 # Our margin and folio, from this folder; update moves an installed copy to this folder's current commit.
 claude plugin marketplace add "$HERE" >/dev/null 2>&1 </dev/null || true
