@@ -1009,19 +1009,19 @@ const barRows = async (ui: { drawn: () => Promise<unknown> }) => {
 test('the tab bar draws every name in equal tabs across the width, a thick line under the open tab', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 60 }, requestId: 'margin' })
-  expect(await barRows(ui)).toEqual([' Overview  History     Git      Notes     Memory   Settings ', '━'.repeat(10) + '─'.repeat(50)])
+  expect(await barRows(ui)).toEqual([' Overview  History     Git      Notes    Memory   Settings ', '━'.repeat(10) + '─'.repeat(50)])
   await ui.press({ key: 'History' })
-  expect((await barRows(ui))[1]).toBe('─'.repeat(10) + '━'.repeat(10) + '─'.repeat(40))
-  // Columns that don't split evenly: tabs stay equal, the spare runs on as line.
+  expect((await barRows(ui))[1]).toBe('─'.repeat(10) + '━'.repeat(9) + '─'.repeat(41))
+  // Columns that don't split evenly: a tab with an odd spare gives one cell up to centre its name, the spare runs on as line.
   await ui.redraw({ ...props, bodyColumns: 63 })
   await ui.press({ key: 'Settings' })
-  expect((await barRows(ui))[1]).toBe('─'.repeat(50) + '━'.repeat(10) + '───')
+  expect((await barRows(ui))[1]).toBe('─'.repeat(53) + '━'.repeat(10))
 })
 
 test('the tab bar: open tab accent and bold over an accent line, closed tabs dimmer over the border colour', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: wideProps, requestId: 'margin' })
-  expect((await textsUnder(ui, 'tabs-base')).map(t => t.color)).toEqual(['claude', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder'])
+  expect((await textsUnder(ui, 'tabs-base')).map(t => t.color)).toEqual(['claude', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder'])
   const open = await ui.find({ type: 'Text', text: 'Overview' })
   expect(open?.props).toMatchObject({ color: 'claude', bold: true })
   expect((await ui.find({ type: 'Text', text: 'History' }))?.props.color).not.toBe('claude')
@@ -1030,13 +1030,14 @@ test('the tab bar: open tab accent and bold over an accent line, closed tabs dim
 test('names fit at 54 columns; at 53 every tab shows its icon', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 56 }, requestId: 'margin' })
-  expect((await barRows(ui))[0]).toBe('Overview  History    Git     Notes   Memory  Settings ')
+  expect((await barRows(ui))[0]).toBe(' Overview  History    Git     Notes    Memory  Settings ')
   await ui.redraw({ ...props, bodyColumns: 54 })
   expect((await barRows(ui))[0]).toBe('Overview  History    Git     Notes   Memory  Settings ')
   await ui.redraw({ ...props, bodyColumns: 53 })
-  const one = (icon: string) => `   ${icon}    `
-  expect((await barRows(ui))[0]).toBe([ICON.Overview, ICON.History, ICON.Git, ICON.Notes, ICON.Memory, ICON.Settings].map(one).join(''))
-  expect((await barRows(ui))[1]).toBe('━'.repeat(8) + '─'.repeat(45))
+  // 8 cells a tab leave 5 over: the first five take one each, the last gives one up, every icon centred.
+  const one = (icon: string) => `    ${icon}    `
+  expect((await barRows(ui))[0]).toBe([ICON.Overview, ICON.History, ICON.Git, ICON.Notes, ICON.Memory].map(one).join('') + `   ${ICON.Settings}   `)
+  expect((await barRows(ui))[1]).toBe('━'.repeat(9) + '─'.repeat(44))
 })
 
 test('a bar never wraps: icons, then fewer tabs, all on 2 rows', async ($, on) => {
@@ -1055,9 +1056,9 @@ test('a bar never wraps: icons, then fewer tabs, all on 2 rows', async ($, on) =
   await ui.redraw({ ...props, bodyColumns: 12 })
   expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.History} ${ICON.Git} ${ICON.Notes} ${ICON.Memory} ${ICON.Settings} `)
   await ui.redraw({ ...props, bodyColumns: 7 })
-  expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.History} ${ICON.Settings} `)
+  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview} ${ICON.History} ${ICON.Settings} `)
   await ui.redraw({ ...props, bodyColumns: 5 })
-  expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.Settings} `)
+  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview} ${ICON.Settings} `)
 })
 
 test('basic glyphs: a narrow bar shows key letters, not icons', async ($, on) => {
