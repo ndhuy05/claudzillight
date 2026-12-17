@@ -12,7 +12,7 @@ import { normal } from './explorer-load'
 import { escapeSent, paneBase, resetSeeds } from './tab-file'
 import { autoFetch, draw as drawGit, resetGitReads } from './tab-git'
 import { draw as drawHistory } from './tab-history'
-import { beforeEdit, draw as drawNotes, leaveNotesSearch, notesEscape, notesTick, notesWantsEscape, noteRing, rereadCards, saveNow, stepNote, unpinNoteMenu } from './tab-notes'
+import { beforeEdit, draw as drawNotes, focusNote, leaveNotesSearch, notesEditing, notesEscape, notesTick, notesWantsEscape, noteRing, rereadCards, saveNow, stepNote, unpinNoteMenu } from './tab-notes'
 import { draw as drawMemory, leaveMemory, leaveMemorySearch, memoryTick } from './tab-memory'
 import { ownTab, readFolders, want } from './own-tabs'
 import { draw as drawOverview, resetStepsHeld, same } from './tab-overview'
@@ -1006,8 +1006,9 @@ const pick = async ($: EngineInterface, next: Tab) => {
     void autoFetch($)
     void readGh($)
   }
-  // The ring leaves the tab it was on, which would draw lit beside the new one.
-  await $.ui.focus({ requestId: PANE, key: next }).catch(() => undefined)
+  // The ring leaves the tab it was on, which would draw lit beside the new one; a note being written takes the keys.
+  if (next === 'Notes' && notesEditing()) await focusNote($)
+  else await $.ui.focus({ requestId: PANE, key: next }).catch(() => undefined)
 }
 const tabCommand = (name: string) => (name === 'Settings' ? 'claudzilla-settings' : `margin-${name.toLowerCase()}`)
 // A pane waiting for room is not shown: the person's open places it.

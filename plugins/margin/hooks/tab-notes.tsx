@@ -401,6 +401,12 @@ export async function fillPath($: EngineInterface, path: string): Promise<void> 
   if (!isFilled) $.ui.toast('Could not fill the prompt box.')
 }
 
+// A note being written keeps the keys: a pressed tab Button would hold them over the field's autoFocus, as the text's press does.
+export const notesEditing = (): boolean => state.view === 'note' && state.editing
+export async function focusNote($: EngineInterface): Promise<void> {
+  await $.ui.open({ ...paneBase, ...(escapeSent.value && { closeOnEscape: true as const }), focus: true }).catch(() => undefined)
+  await $.ui.focus({ requestId: 'margin', key: `notes:field:${state.remount}` }).catch(() => undefined)
+}
 export const notesWantsEscape = (): boolean => state.view === 'note' && (state.menuPinned || state.naming !== undefined)
 
 // The name field stays: opening it takes the title away, which drops the ring into the note field.

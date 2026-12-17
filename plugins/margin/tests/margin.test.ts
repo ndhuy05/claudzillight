@@ -1094,6 +1094,20 @@ test('a pick moves the focus ring onto the open tab', async ($, on) => {
   expect(focused.at(-1)).toEqual(['margin', 'Git'])
 })
 
+test('picking Notes back onto a note being written moves the keys into its field', async ($, on) => {
+  noHistory(on)
+  const focused: unknown[] = []
+  on('ui.focus', { plugin: '*' }, (_, e: any) => (focused.push([e.requestId, e.element]), {}) as any)
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: wideProps, requestId: 'margin' })
+  await ui.press({ key: 'Notes' })
+  await ui.press({ key: 'notes:new' })
+  await ui.press({ key: 'Git' })
+  focused.length = 0
+  await ui.press({ key: 'Notes' })
+  expect(focused).not.toContainEqual(['margin', 'Notes'])
+  expect(String((focused.at(-1) as unknown[])?.[1])).toStartWith('notes:field:')
+})
+
 test('the body is the pane height below the tab bar, as wide as the pane', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
