@@ -1,11 +1,10 @@
 import type { Elements, EngineInterface, Register, RenderNode, Timer, ToolGroupCall } from 'claude-code'
 
-import { mdRows, tableAt, type MdRow } from './markdown'
+import { tableAt } from './markdown'
 import { layoutOf, pairWidths, parseDiff, type Hunk as DiffHunk } from './diff'
 import { DEFAULTS, readPalette } from './palette'
 import { callsSeen, doneAt, HIDDEN_TOOLS, ID_PREFIX, INTENT_TOOL, newScan, rowLines, sentAt, stopsSeen, wrap } from './prompt'
 import type { ReadText, Scan } from './prompt'
-import { alignNumeric, isWide, padTable } from './table'
 import { tracer } from './trace'
 import { traceIo } from './trace-io'
 import { ago, LOGO, readStart, type Start } from './welcome'
@@ -13,7 +12,6 @@ import { ago, LOGO, readStart, type Start } from './welcome'
 let LIT = DEFAULTS.shared.lit
 let FAINT = DEFAULTS.shared.faint
 let MUTED = DEFAULTS.shared.muted
-let DIVIDER = DEFAULTS.shared.tableLine
 let SKILL = DEFAULTS.hud.skill
 
 type State = 'running' | 'working' | 'remote' | 'done' | 'failed' | 'stopped' | 'interrupted'
@@ -264,7 +262,7 @@ async function readFolioConfig($: EngineInterface, cwd: string): Promise<{ hide:
   return { hide, hideAsk, top }
 }
 
-type Part = { text: string } | { rule: string } | { code: { lang: string; body: string } } | { table: string }
+type Part = { text: string } | { rule: string } | { code: { lang: string; body: string } }
 
 // Splits a reply at frame lines and fenced blocks, outside ``` / ~~~ fences.
 export function split(text: string): Part[] {
@@ -307,12 +305,8 @@ export function split(text: string): Part[] {
       while (end + 1 < lines.length && lines[end + 1]!.includes('|') && !/^\s*(`{3,}|~{3,})/.test(lines[end + 1]!)) end++
       const table = lines.slice(i, end + 1).join('\n')
       i = end
-      // A wide glyph breaks the drawn grid, so such a table stays text.
-      if (isWide(table)) chunk.push(table)
-      else {
-        flush()
-        parts.push({ table })
-      }
+      // Every table stays text, so Claude Code draws its own boxed grid with every column bar.
+      chunk.push(table)
       continue
     }
     const rule = line.match(RULE)?.[1]
@@ -681,7 +675,6 @@ export const register: Register = on => {
     FAINT = shared.faint
     MUTED = shared.muted
     SKILL = hud.skill
-    DIVIDER = shared.tableLine
     const read = await readFolioConfig($, e.cwd)
     hideEditDiff = read.hide
     return next(e)
@@ -2267,13 +2260,11 @@ export const register: Register = on => {
     const parts = split(e.props.text)
     const rules = parts.filter(p => 'rule' in p).length
     const codes = parts.filter(p => 'code' in p).length
-    const tables = parts.filter(p => 'table' in p).length
-    if (!rules && !codes && !tables) {
+    if (!rules && !codes) {
       note(e.requestId, 'plain', { split: false, reason: 'no frame lines' })
       return next(e)
     }
     if (rules) note(e.requestId, 'split', { split: true, rules, chunks: parts.length - rules, columns: e.viewport?.columns ?? 80, first: !!e.props.isFirstOfReply })
-    else if (tables) note(e.requestId, 'table', { split: false, reason: 'tables', tables, codes })
     else note(e.requestId, 'fenced', { split: false, reason: 'code blocks', codes })
     const { Box, Text, Button, Code, Link } = $.ui.resolve(e)
     // The engine indents only the block that draws the bullet, so later chunks take its two columns here.
@@ -2485,77 +2476,6 @@ export const register: Register = on => {
         )
         // A reply that opens with a block carries its bullet on the card, not on the next text.
         rows.push(isFirst ? <Box marginTop={1}><Text color="text">● </Text>{card}</Box> : <Box marginLeft={indent} marginTop={1}>{card}</Box>)
-        isFirst = false
-      } else if ('table' in p) {
-        // The chat has no sideways scroll, so long columns take the whole room, not margin's cap; columns stand 3 to 6 cells apart, the wider the chat the wider the gap.
-        const fit = { max: Infinity, gap: 3, gapMax: 6, bar: false, apart: true }
-        const isRule = (r: MdRow) => 'spans' in r && r.spans.length === 1 && /^[─┼]+$/.test(r.spans[0]!.text)
-        // Both forms keep 2 cells of lead. The stacked form keeps 2 on the right; a grid's lines start 1 cell in and end 1 past the content.
-        let grid = mdRows(alignNumeric(p.table), room - 3, fit)
-        let asGrid = grid.some(isRule)
-        if (!asGrid) {
-          grid = mdRows(alignNumeric(p.table), room - 4, fit)
-          asGrid = grid.some(isRule)
-        }
-        const gridWidth = Math.max(0, ...grid.map(r => ('spans' in r ? r.spans.reduce((n, s) => n + s.text.length, 0) : 0)))
-        const copyKey = `copy:table:${e.requestId}:${i}`
-        const lead = <Text>{'  '}</Text>
-        const edge = (text: string, color: string) => <Text color={color}>{text}</Text>
-        // A line inset 1 cell: the header line in promptBorder, the others in DIVIDER.
-        const divider = (key?: string, color = DIVIDER) => <Box key={key} paddingLeft={1}>{edge('─'.repeat(gridWidth + 2), color)}</Box>
-        // Copy sits in the bottom line: a reveal on the table's top row stays shown after the pointer leaves (tmux, 2.1.341).
-        // `─ ✓ Copied ─` takes 12 cells and the fill 1 more, so a line under 13 cells gets no Copy.
-        const bottom = gridWidth + 2 >= 13 ? (
-          <Box paddingLeft={1}>
-            <Box width={1} flexGrow={1} height={1} overflow="hidden">
-              {edge('─'.repeat(gridWidth + 2), DIVIDER)}
-            </Box>
-            <Box {...(copied.has(copyKey) ? { display: 'flex' } : { display: 'none', hover: { display: 'flex' } })}>
-              <Text>{' '}</Text>
-              {copyButton(copyKey, padTable(alignNumeric(p.table)))}
-              <Text>{' '}</Text>
-            </Box>
-            {edge('─', DIVIDER)}
-          </Box>
-        ) : divider()
-        // The terminal ignores mono, and Claude Code 2.1.326 refuses it there. Both forms keep a blank row above, as code cards do.
-        // Under a card or a table, 2: one row leaves their bottom edge looking like part of this table.
-        const prev = parts[i - 1]
-        const tableBox = (
-          <Box key={`table:${e.requestId}:${i}`} {...(e.surface === 'terminal' ? {} : { mono: true })} flexDirection="column" paddingTop={prev && ('code' in prev || 'table' in prev) ? 2 : 1} width={asGrid ? gridWidth + 3 : gridWidth + 4} {...(isFirst ? {} : { marginLeft: indent })}>
-            {grid.map((r, n) => {
-              if (!('spans' in r)) return null
-              if (asGrid && isRule(r)) return divider(undefined, 'promptBorder')
-              // The blank row `apart` leaves between body rows draws as a line.
-              if (asGrid && n > 1 && r.spans.every(sp => !sp.code && !sp.text.trim())) return divider(`div:${e.requestId}:${i}:${n}`)
-              // The stacked form's row line sits at the text, as wide as markdown.ts drew it.
-              if (!asGrid && r.line === 'row') return <Text key={`div:${e.requestId}:${i}:${n}`}>{lead}{edge('─'.repeat(r.spans.reduce((w, sp) => w + sp.text.length, 0)), DIVIDER)}</Text>
-              const pad = r.indent ? <Text>{' '.repeat(2 + r.indent)}</Text> : lead
-              const piece = (sp: (typeof r.spans)[number], k: number) => {
-                const link = sp.href ? (
-                  <Link href={sp.href}>
-                    <Text color={sp.code ? 'permission' : undefined} bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>{sp.text}</Text>
-                  </Link>
-                ) : null
-                if (link) return link
-                return sp.code ? (
-                  <Text color="permission" bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>{sp.text}</Text>
-                ) : (
-                  <Text bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>{sp.text}</Text>
-                )
-              }
-              return (
-                <Text>
-                  {pad}
-                  {r.spans.map(piece)}
-                </Text>
-              )
-            })}
-            {asGrid ? bottom : null}
-          </Box>
-        )
-        // A reply that opens with a table carries its bullet beside it, so no row text paints over the rail at column 0.
-        rows.push(isFirst ? <Box><Box marginTop={1}><Text color="text">● </Text></Box>{tableBox}</Box> : tableBox)
         isFirst = false
       } else {
         const drawn = await next({ ...e, props: { ...e.props, text: p.text, isFirstOfReply: isFirst } })
