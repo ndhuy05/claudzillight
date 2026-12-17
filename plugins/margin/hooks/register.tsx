@@ -1693,9 +1693,10 @@ export const register: Register = (on, options) => {
             <Box key={`tab:${t.tab}`}>
               {/* A Button for the open tab too, so the ring can rest on it. */}
               <Button key={t.tab} plain onPress={t.tab === current ? () => undefined : () => pick($, t.tab)}>
-                <Text>{' '.repeat(t.left)}</Text>
-                {t.tab === current ? <Text bold color="claude">{t.text}</Text> : <Text color={flagged.includes(t.tab) ? 'warning' : HUD.faint}>{t.text}</Text>}
-                <Text>{' '.repeat(t.w - t.left - cells(t.text))}</Text>
+                {/* One Text with its padding, so a hover tints the whole tab in one colour. */}
+                <Text bold={t.tab === current} color={t.tab === current ? 'claude' : flagged.includes(t.tab) ? 'warning' : HUD.faint}>
+                  {' '.repeat(t.left) + t.text + ' '.repeat(t.w - t.left - cells(t.text))}
+                </Text>
               </Button>
             </Box>
           ))}

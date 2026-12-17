@@ -979,7 +979,7 @@ test('a press on a tab switches to it', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: 'Overview' }))?.props.bold).toBe(true)
   await ui.press({ key: 'History' })
   expect((await ui.find({ type: 'Text', text: 'History' }))?.props.bold).toBe(true)
-  expect((await ui.find({ type: 'Text', text: 'Overview' }))?.props.bold).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: 'Overview' }))?.props.bold).toBeFalsy()
 })
 
 test('the open tab is a Button too, so the ring can rest on it', async ($, on) => {
