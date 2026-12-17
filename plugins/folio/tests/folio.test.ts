@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { cells } from '../hooks/prompt'
+import { cells, doneAt } from '../hooks/prompt'
 import { agentLabel, cutPath, durationText, runText, split, writeTargets } from '../hooks/register'
 
 const text = '━━━━\n\n**TL;DR** x\n\n──\n\n## H\n\n┈┈\n\nmore\n\n```text\n━━━━\n```\n\n━━━━'
@@ -86,6 +86,18 @@ test("records the chat's width for md-display.pl once per change", async ($, on)
     props: { text: 'hi', origin: { kind: 'composer' } }, viewport: { columns: 103, rows: 20 } })
   await ui.redraw()
   expect(writes).toEqual([['/t/claudzilla-rules-7/cols-s1', '103']])
+})
+
+test("marks the width file in fullscreen, where folio's turn line closes a TL;DR reply", async ($, on) => {
+  const writes: [string, string][] = []
+  on('ui.render', { component: 'UserMessage' }, () => ({ type: 'Text' as const, children: ['you'] }))
+  on('env.get', (_: any, e: any) => ({ value: e.name === 'TMPDIR' ? '/t' : undefined }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', (_: any, e: any) => { writes.push([e.path, e.text]); return { value: undefined } })
+  on('process.run', (_: any, e: any) => ({ value: { exitCode: 0, stdout: e.argv.at(-1) === '/t' ? '/t/claudzilla-rules-7' : '', stderr: '' } }))
+  await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'u1',
+    props: { text: 'hi', origin: { kind: 'composer' } }, viewport: { columns: 103, rows: 20, isFullscreen: true } })
+  expect(writes).toEqual([['/t/claudzilla-rules-7/cols-s1', '103 full']])
 })
 
 test('the width is not written when the state dir fails its owner and mode check', async ($, on) => {
@@ -178,7 +190,7 @@ const fenced = (on: any) => {
 test('a shell fence gets Run and Copy, an untagged one Copy only', async ($, on) => {
   fenced(on)
   const ui = await mount($, 'f1', { text: SHELL, isFirstOfReply: true })
-  expect((await ui.findAll({ type: 'Button' })).map((b: any) => b.props.key)).toEqual(['run:f1:1', 'copy:f1:1', 'copy:f1:3'])
+  expect((await ui.findAll({ type: 'Button' })).map((b: any) => b.props.key)).toEqual(['copy:f1:1', 'run:f1:1', 'copy:f1:3'])
   // The card's top edge names the language; an untagged block's is bare.
   expect((await ui.findAll({ type: 'Text', text: /^╭─/ })).map((x: any) => x.text)).toEqual(['╭─ ', '╭─'])
   expect(await ui.find({ type: 'Text', text: 'bash' })).toBeDefined()
@@ -207,6 +219,39 @@ test('a second Copy press keeps its own 2 s', async ($, on) => {
   await clock.advance(1000)
   await ui.redraw()
   expect((await ui.find({ key: 'copy:f6:1' }))?.text).toBe('✓ Copied')
+})
+
+test('a code card keeps Copy hidden in its bottom edge until hover, and shown while it says Copied', async ($, on) => {
+  fenced(on)
+  const ui = await mount($, 'f7', { text: SHELL, isFirstOfReply: true })
+  // The test tree carries no hover props, so the reveal on hover is checked live.
+  const hidden = async () => (await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none').map((b: any) => b.children.find((c: any) => c.type === 'Button')?.props.key)
+  expect(await hidden()).toEqual(['copy:f7:1', 'copy:f7:3'])
+  // Top edges carry no buttons; Run sits in the bash card's bottom edge, after the hidden Copy.
+  const ends = async (corner: string) => (await ui.findAll({ type: 'Text' })).map((x: any) => x.text).filter((t: string) => t.length <= 3 && t.endsWith(corner))
+  expect(await ends('╮')).toEqual(['─╮', '─╮'])
+  expect(await ends('╯')).toEqual([' ─╯', '─╯'])
+  await ui.press({ key: 'copy:f7:1' })
+  await ui.redraw()
+  expect(await hidden()).toEqual(['copy:f7:3'])
+})
+
+test("after a run the code's Copy and Run sit on the middle edge, the output's Copy and Hide on the bottom edge", async ($, on) => {
+  const w = fenced(on)
+  shell(on)
+  const ui = await mount($, 'f8', { text: SHELL, isFirstOfReply: true })
+  await twice(ui, w, 'run:f8:1')
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Button' })).map((b: any) => b.props.key)).toEqual(['copy:f8:1', 'run:f8:1', 'copyout:f8:1', 'hide:f8:1', 'copy:f8:3'])
+  const hidden = (await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none').map((b: any) => b.children.find((c: any) => c.type === 'Button')?.props.key)
+  expect(hidden).toEqual(['copy:f8:1', 'copyout:f8:1', 'copy:f8:3'])
+  expect((await ui.findAll({ type: 'Text' })).map((x: any) => x.text).filter((t: string) => t.length <= 3 && /[┤╯]$/.test(t))).toEqual([' ─┤', ' ─╯', '─╯'])
+})
+
+test('Wrap draws in the text colour, as Copy does', async ($, on) => {
+  fenced(on)
+  const ui = await mount($, 'f9', { text: `\`\`\`\necho ${'x'.repeat(80)}\n\`\`\``, isFirstOfReply: true })
+  expect((await ui.find({ type: 'Text', text: '↩ Wrap' }))?.props.color).toBe('text')
 })
 
 // Answers process.spawn beneath the mod with the result's output; each run's argv lands in `ran`.
@@ -392,8 +437,8 @@ test('output shows while the command runs, and Stop ends it', async ($, on) => {
   // Hide and the output's Copy wait for the end: half an output is not worth taking.
   expect(await ui.find({ key: 'hide:r5:1' })).toBeUndefined()
   expect(await ui.find({ key: 'copyout:r5:1' })).toBeUndefined()
-  // The edge runs on to the corner, no gap where the buttons will go.
-  expect(await ui.find({ type: 'Text', text: /^─┤$/ })).toBeDefined()
+  // The bottom edge runs on to the corner, no gap where Hide will go.
+  expect((await ui.findAll({ type: 'Text' })).map((x: any) => x.text).filter((t: string) => t.length <= 3 && t.endsWith('╯'))).toEqual(['─╯', '─╯'])
   await clock.advance(200)
   await ui.press({ key: 'run:r5:1' })
   await ui.redraw()
@@ -904,14 +949,24 @@ test('a live Edit in a mixed run draws inside the fold', async ($, on) => {
   expect(await textOf(edit, 'e1')).toBe('◼ Editing (1 file) · Reading (1 file)')
 })
 
-test('an errored Edit cuts the run', async ($, on) => {
+test('an errored Edit joins the run', async ($, on) => {
   native(on)
   const first = await mountRow($, 'Edit', patch('+b'), {}, '/p/a.txt', 'e1')
   await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r1')
   const cut = await mountRow($, 'Edit', 'Error: no.', { isErrored: true }, '/p/c.txt', 'e3')
   const after = await mountRow($, 'Read', 'x', {}, '/p/d.txt', 'r2')
-  expect(await textOf(cut, 'e3')).toBe('● Edit (c.txt)  failed')
-  expect(await textOf(first, 'e1')).toBe('◼ Edited (1 file) · Read (1 file)  +1')
+  expect(await textOf(cut, 'e3')).toBeUndefined()
+  expect(await textOf(first, 'e1')).toBe('◼ Edited (2 files) · Read (2 files) · 1 failed  +1')
+  expect(await textOf(after, 'r2')).toBeUndefined()
+})
+
+test('a refused Edit cuts the run and keeps its native row', async ($, on) => {
+  native(on)
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const refused = await mountRow($, 'Edit', "<tool_use_error>The user doesn't want to proceed with this tool use.</tool_use_error>", { isErrored: true }, '/p/b.txt', 'e1')
+  const after = await mountRow($, 'Read', 'x', {}, '/p/c.txt', 'r2')
+  expect(await textOf(first, 'r1')).toBe('◼ Read (1 file)')
+  expect(await nativeText(refused)).toBe('native')
   expect(await textOf(after, 'r2')).toBe('◼ Read (1 file)')
 })
 
@@ -930,6 +985,66 @@ test('an empty assistant message between two Reads keeps them in one fold', asyn
   const second = await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
   expect(await textOf(first, 'r1')).toBe('◼ Read (2 files)')
   expect(await textOf(second, 'r2')).toBeUndefined()
+})
+
+// A message first drawn empty, as while it streams; its text comes with a later redraw.
+const lateText = ($: any) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: 'a1', props: { text: '' }, viewport: VIEW })
+
+test('a message whose text comes after the row below it keeps that row and the next in one fold', async ($, on) => {
+  native(on)
+  const msg = await lateText($)
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  await msg.redraw({ text: 'late' })
+  const second = await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
+  expect(await textOf(first, 'r1')).toBe('◼ Read (2 files)')
+  expect(await textOf(second, 'r2')).toBeUndefined()
+})
+
+test('a row drawn under a message whose text comes late leaves the fold above that message', async ($, on) => {
+  native(on)
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const msg = await lateText($)
+  const second = await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
+  await msg.redraw({ text: 'late' })
+  const third = await mountRow($, 'Read', 'x', {}, '/p/c.txt', 'r3')
+  expect(await textOf(first, 'r1')).toBe('◼ Read (1 file)')
+  expect(await textOf(second, 'r2')).toBe('◼ Read (2 files)')
+  expect(await textOf(third, 'r3')).toBeUndefined()
+})
+
+test('a group drawn under a message whose text comes late draws its own fold on the rail', async ($, on) => {
+  native(on)
+  await head($, 'h1')
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const msg = await lateText($)
+  const group = await mountGroup($, 'g1', [call('c2', 'Read', { file_path: '/p/b.txt' }), call('c3', 'Read', { file_path: '/p/c.txt' })])
+  await msg.redraw({ text: 'late' })
+  expect(await textOf(first, 'r1')).toBe('◼ Read (1 file)')
+  expect(await textOf(group, 'g1')).toBe('◼ Read (2 files)')
+  expect(await rail(group, OWN)).toBe(1)
+})
+
+test('a call a re-keyed group gains under a message whose text comes late leaves the fold above it', async ($, on) => {
+  native(on)
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const msg = await lateText($)
+  await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
+  const group = await mountGroup($, 'g1', [call('r2', 'Read', { file_path: '/p/b.txt' }), call('r3', 'Read', { file_path: '/p/c.txt' })])
+  await msg.redraw({ text: 'late' })
+  expect(await textOf(first, 'r1')).toBe('◼ Read (1 file)')
+  expect(await textOf(group, 'g1')).toBe('◼ Read (2 files)')
+})
+
+test('rows under a message whose text comes late leave the fold above it past an unfolded row', async ($, on) => {
+  native(on)
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const msg = await lateText($)
+  const second = await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
+  await mountRow($, 'TodoWrite', 'x', {}, '/p/t.txt', 't1')
+  await mountRow($, 'Read', 'x', {}, '/p/c.txt', 'r3')
+  await msg.redraw({ text: 'late' })
+  expect(await textOf(first, 'r1')).toBe('◼ Read (1 file)')
+  expect(await textOf(second, 'r2')).toBe('◼ Read (1 file)')
 })
 
 test('a lone row is a fold already, and a second member joins it', async ($, on) => {
@@ -997,6 +1112,11 @@ const prompt = ($: any, text: string, columns = 80, extra: object = {}, surface 
   $.ui.mount({ plugin: 'folio', surface, component: 'UserMessage', requestId: 'p1',
     props: { text, origin: { kind: 'composer' }, ...extra }, viewport: { columns, rows: 20, isFullscreen: true } })
 const colored = async (ui: any, color: string) => (await ui.findAll({ type: 'Text' })).filter((t: any) => t.props.color === color)
+// The card's bottom edge row, found by the Copy it holds.
+const edgeOf = async (ui: any) => (await ui.findAll({ type: 'Box' })).find((b: any) =>
+  b.children.some((c: any) => c.type === 'Box' && c.children.some((x: any) => x.type === 'Button' && x.props.key === 'copy:p1')))
+// The card sits right of a margin, so the blank cells left of it are outside its hover scope.
+const cardPad = async (ui: any) => (await ui.findAll({ type: 'Box' })).find((b: any) => b.props.marginLeft !== undefined)?.props.marginLeft
 const width = (s: string) => [...s].reduce((n, c) => n + (/[\u1100-\uffff]/.test(c) && c.charCodeAt(0) > 0x2e80 ? 2 : 1), 0)
 
 // Like the engine, each row with a uuid names the one before it as its parentUuid; log rows have neither.
@@ -1141,6 +1261,27 @@ test('a notification the engine draws keeps the rail on the next gap', async ($,
   expect(await rail(fold, OWN)).toBe(1)
 })
 
+// Rows folio leaves as drawn, such as herald's name rule.
+const breakRows = [
+  ["a command's output", 'CommandOutput', { command: 'rename', args: 'x', text: 'Session renamed to: x', isErrored: false }],
+  ["another plugin's placed row", 'Placed', { id: 'name-x', plugin: 'herald' }],
+] as const
+const breakRow = ($: any, component: string, props: object, id = 'b1') =>
+  $.ui.mount({ plugin: 'folio', surface: 'terminal', component, requestId: id, props, viewport: VIEW })
+
+for (const [name, component, props] of breakRows) {
+  test(`a row under ${name} sits two blank lines below it, with no rail between`, async ($, on) => {
+    native(on)
+    on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
+    await said($, 'a1')
+    await breakRow($, component, props)
+    const fold = await twoReads($)
+    expect(await rail(fold, GAP)).toBe(0)
+    expect(await rail(fold, OWN)).toBe(1)
+    expect((await fold.find({ type: 'Box' }))?.props.marginTop).toBe(2)
+  })
+}
+
 for (const [tool, output] of [['Agent', { status: 'async_launched' }], ['Skill', { success: true }]] as const) {
   test(`${tool}: a row first drawn before its output keeps the rail on the next gap`, async ($, on) => {
     native(on)
@@ -1153,13 +1294,14 @@ for (const [tool, output] of [['Agent', { status: 'async_launched' }], ['Skill',
   })
 }
 
-test('an errored Edit that cuts a run keeps the rail on the next gap', async ($, on) => {
+test('an errored Edit in a run keeps the rail on the next gap', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'a1')
-  await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const fold = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
   await mountRow($, 'Edit', 'Error: no.', { isErrored: true }, '/p/c.txt', 'e3')
-  const fold = await twoReads($, 'r5', 'r6')
+  await twoReads($, 'r5', 'r6')
+  await textOf(fold, 'r1')
   expect(await rail(fold, GAP)).toBe(1)
   expect(await rail(fold, OWN)).toBe(1)
 })
@@ -1182,13 +1324,13 @@ test("margin's hidden intent row does not break a run", async ($, on) => {
   expect(await textOf(first, 'e1')).toBe('◼ Edited (2 files)  +2')
 })
 
-test('a failed edit keeps its own row, reason included; the fold counts the rest', async ($, on) => {
+test('a failed edit joins the fold, which counts it as failed', async ($, on) => {
   native(on)
   const first = await mountRow($, 'Edit', patch('+b'), {}, '/p/a.txt', 'e1')
   await mountRow($, 'Edit', patch('+c'), {}, '/p/b.txt', 'e2')
   const third = await mountRow($, 'Edit', 'Error: ledger: /p/c.txt was edited by another session 2m ago.', { isErrored: true }, '/p/c.txt', 'e3')
-  expect(await textOf(third, 'e3')).toBe('● Edit (c.txt)  failed')
-  expect(await textOf(first, 'e1')).toBe('◼ Edited (2 files)  +2')
+  expect(await textOf(third, 'e3')).toBeUndefined()
+  expect(await textOf(first, 'e1')).toBe('◼ Edited (3 files) · 1 failed  +2')
 })
 
 test('a live edit never joins a run an old row started, so it keeps its own row', async ($, on) => {
@@ -1410,7 +1552,15 @@ test('the engine block under a compact row draws nothing, open or closed', async
 test('the engine block stays where the row stays native', async ($, on) => {
   native(on)
   expect(await block($, 'Edit', patch('-a', '+b'), { isExpanded: true }, 'b1')).toBe('native block')
+})
+
+test("the engine block of a lone refusal stays native", async ($, on) => {
+  native(on)
   expect(await block($, 'Edit', "The user doesn't want to proceed.", { isErrored: true }, 'b2')).toBe('native block')
+})
+
+test("the engine block of a lone interrupted call stays native", async ($, on) => {
+  native(on)
   expect(await block($, 'Edit', 'Error: cut.', { isErrored: true, isInterrupted: true }, 'b4')).toBe('native block')
 })
 
@@ -1455,14 +1605,17 @@ for (const [name, tool, output, want] of [
   ['a failed command', 'Bash', { stdout: '', stderr: 'boom\n' }, ['● Bash (false)  failed', 'boom']],
   ['a failed fetch', 'WebFetch', 'Error: refused', ['● WebFetch (https://x.y)  failed', 'refused']],
 ] as const) {
-  test(`${name} draws a failed row with its reason, and hides the engine block`, async ($, on) => {
+  test(`${name} draws a failed row with its reason off the fullscreen layout, and hides the engine block`, async ($, on) => {
     native(on)
     const input = tool === 'Bash' ? { command: 'false' } : tool === 'WebFetch' ? { url: 'https://x.y' } : { file_path: '/p/a.txt' }
-    const ui = await mountRow($, tool, output, { input, isErrored: true })
+    const off = { ...VIEW, isFullscreen: false }
+    const ui = await mountRow($, tool, output, { input, isErrored: true }, '/p/a.txt', 'r1', off)
     expect((await ui.findAll({ type: 'Text' })).filter((t: any) => t.props?.wrap || (t.props?.color === 'error' && !['●', 'failed'].includes(t.text))).map((t: any) => t.text)).toEqual(want)
     expect((await ui.find({ type: 'Text', text: /^●$/ }))?.props.color).toBe('error')
     expect((await ui.find({ type: 'Text', text: '└' }))?.props.color).toBe('promptBorder')
-    expect(await block($, tool, output, { input, isErrored: true }, 'r2')).toBeUndefined()
+    const result = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'ToolResult', requestId: 'r1',
+      props: { tool_use_id: 'r1', tool, output, isErrored: true }, viewport: off })
+    expect((await result.find({ type: 'Text' }))?.text).toBeUndefined()
   })
 }
 
@@ -1682,11 +1835,12 @@ test("after a reload, an agent's later notification finds its launch row through
 })
 
 // A background shell's finish row, after its Bash call ran as s1; a grouped call draws no ToolUse row.
-const shellNotice = async ($: any, on: any, input: object, task: object) => {
-  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
-  await $.tool.call({ tool: 'Bash', tool_use_id: 's1', ...input } as any)
-  return $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
-    props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 's1', ...task } }, viewport: VIEW })
+const shellNotice = async ($: any, on: any, input: object, task: object, rid = 'n1', id = 's1') => {
+  // A test that already called $ has registered its own tool.call mock: it passes no `on`.
+  on?.('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await $.tool.call({ tool: 'Bash', tool_use_id: id, ...input } as any)
+  return $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: rid,
+    props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: id, ...task } }, viewport: VIEW })
 }
 
 test("a background shell's notification reads its command's first line", async ($, on) => {
@@ -1703,7 +1857,7 @@ test("a click on a background shell's finish row opens it to its command's first
   expect((await ui.find({ type: 'Text', text: /└/ }))?.text).toBe("  └ cd /p; python3 - <<'EOF'")
 })
 
-const finishRow = ($: any, id: string, task: object, viewport: object = VIEW) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
+const finishRow = ($: any, id: string, task: object, viewport: object = VIEW, rid = 'n1') => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: rid,
   props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: id, ...task } }, viewport })
 
 test("off the fullscreen layout a background shell's finish row keeps its command, as a printed row cannot open", async ($, on) => {
@@ -1752,6 +1906,167 @@ for (const [word, status, command, ms, time, colour] of [['done', 'completed', '
     expect(await rail(ui, /^│ $/)).toBe(1)
     const colours = (await ui.findAll({ type: 'Text', in: 'fold:n1' })).map((x: any) => x.props.color)
     expect(colours.filter((c: string) => c === colour).length).toBe(2)
+  })
+}
+
+const liveBash = async ($: any, id: string, command: string) => {
+  await $.tool.call({ tool: 'Bash', tool_use_id: id, command } as any)
+  return mountRow($, 'Bash', undefined, { isRunning: true, input: { command } }, '/p/a.txt', id)
+}
+const endBash = (ui: any, id: string, command: string) =>
+  ui.redraw({ tool_use_id: id, tool: 'Bash', input: { command }, output: { stdout: '' }, isRunning: false, isErrored: false, isInterrupted: false })
+const DONE = { status: 'completed', durationMs: 12_000 }
+const npmTest = { command: 'npm test', run_in_background: true }
+
+test('a finish row joins the run of live calls around it', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'make build')
+  const fin = await shellNotice($, undefined, npmTest, DONE)
+  const b = await liveBash($, 'b2', 'ls docs')
+  await endBash(a, 'b1', 'make build')
+  await endBash(b, 'b2', 'ls docs')
+  expect(await textOf(a, 'b1')).toBe('◼ Ran (2 commands) · Finished (1)')
+  expect(await textOf(fin, 'n1')).toBeUndefined()
+})
+
+test('a finish row after reply text starts a run that the next live call joins', async ($, on) => {
+  finished(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  await said($, 'm1')
+  const fin = await shellNotice($, undefined, npmTest, DONE)
+  const b = await liveBash($, 'b2', 'ls docs')
+  await endBash(b, 'b2', 'ls docs')
+  expect(await textOf(fin, 'n1')).toBe('◼ Finished (1) · Ran (1 command)')
+})
+
+test('a finish row whose launch folio did not see live draws as today and ends the run', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'make build')
+  await finishRow($, 'gone', DONE)
+  const b = await liveBash($, 'b2', 'ls docs')
+  await endBash(a, 'b1', 'make build')
+  await endBash(b, 'b2', 'ls docs')
+  expect(await textOf(a, 'b1')).toBe('◼ Ran (1 command)')
+  expect(await textOf(b, 'b2')).toBe('◼ Ran (1 command)')
+})
+
+test('a group and a finish row mounted in one tick fold into the group, which owns the run', async ($, on) => {
+  finished(on)
+  blinks(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  await said($, 'm1')
+  await $.tool.call({ tool: 'Bash', tool_use_id: 's1', ...npmTest } as any)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/p/a.txt' } as any)
+  const grp = mountGroup($, 'g1', [call('r1', 'Read', { file_path: '/p/a.txt' }, { isRunning: true, output: undefined })])
+  const fin = finishRow($, 's1', DONE)
+  const [row, owner] = await Promise.all([grp, fin])
+  await row.redraw({ calls: [call('r1', 'Read', { file_path: '/p/a.txt' })], isActive: false, isExpanded: false })
+  expect(await textOf(row, 'g1')).toBe('◼ Read (1 file) · Finished (1)')
+  expect(await textOf(owner, 'n1')).toBeUndefined()
+  expect(await owner.find({ type: 'Box' })).toBeDefined()
+})
+
+test('two finish rows in one run both count', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'make build')
+  await shellNotice($, undefined, npmTest, DONE)
+  await shellNotice($, undefined, { command: 'npm run lint', run_in_background: true }, DONE, 'n2', 's2')
+  await endBash(a, 'b1', 'make build')
+  expect(await textOf(a, 'b1')).toBe('◼ Ran (1 command) · Finished (2)')
+})
+
+const failBash = (ui: any, id: string, command: string) =>
+  ui.redraw({ tool_use_id: id, tool: 'Bash', input: { command }, output: { stdout: '', stderr: 'x' }, isRunning: false, isErrored: true, isInterrupted: false })
+const KILLED = { status: 'killed' }
+
+test('a killed finish row counts as stopped in the header', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'make build')
+  await shellNotice($, undefined, npmTest, KILLED)
+  await endBash(a, 'b1', 'make build')
+  expect(await textOf(a, 'b1')).toBe('◼ Ran (1 command) · Finished (1) · 1 stopped')
+  expect((await a.find({ type: 'Text', text: /^◼$/, in: 'fold:b1' }))?.props.color).toBe('inactive')
+})
+
+test('a failed finish row counts with the failed calls', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'make build')
+  await shellNotice($, undefined, npmTest, { status: 'failed' })
+  await failBash(a, 'b1', 'make build')
+  expect(await textOf(a, 'b1')).toBe('◼ Ran (1 command) · Finished (1) · 2 failed')
+})
+
+test('the open tree lists a finish row at its place in draw order', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'git status')
+  await shellNotice($, undefined, { command: 'make build', run_in_background: true }, { status: 'failed', durationMs: 12_000 })
+  const b = await liveBash($, 'b2', 'ls docs')
+  await endBash(a, 'b1', 'git status')
+  await endBash(b, 'b2', 'ls docs')
+  await click(a, 'fold:b1')
+  expect(await treeOf(a)).toEqual(['  ├ git status', '  ├ make build  failed · 12s', '  └ ls docs'])
+})
+
+test('a killed finish row with no duration shows its state alone in the tree', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'npm test')
+  await shellNotice($, undefined, { command: 'tail -f trace.log', run_in_background: true }, KILLED)
+  await endBash(a, 'b1', 'npm test')
+  await click(a, 'fold:b1')
+  expect((await treeOf(a)).at(-1)).toBe('  └ tail -f trace.log  stopped')
+})
+
+test('a long multi-line command in a finish row is clipped to its first line', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const a = await liveBash($, 'b1', 'git status')
+  await shellNotice($, undefined, { command: `echo ${'x'.repeat(200)}\nsecond line`, run_in_background: true }, DONE)
+  await endBash(a, 'b1', 'git status')
+  await click(a, 'fold:b1')
+  const row = (await treeOf(a)).at(-1)!
+  expect(row).toMatch(/^  [├└] .*…  done · 12s$/)
+  expect(row).not.toContain('second line')
+})
+
+test('an old run placed first does not take a finish row, which starts its own run', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  await said($, 'm0')
+  const old = await mountRow($, 'Bash', { stdout: '' }, { input: { command: 'npm run dev' } }, '/p/a.txt', 'b1')
+  const fin = await shellNotice($, undefined, npmTest, DONE)
+  const b = await liveBash($, 'b2', 'ls docs')
+  await endBash(b, 'b2', 'ls docs')
+  expect(await textOf(old, 'b1')).toBe('◼ Ran (1 command)')
+  expect(await textOf(fin, 'n1')).toBe('◼ Finished (1) · Ran (1 command)')
+})
+
+for (const [tool, noun] of [['Bash', 'Ran (1 command)'], ['Read', 'Read (1 file)']] as const) {
+  test(`a ${tool} call started by the engine and drawn with its output still counts as seen live`, async ($, on) => {
+    finished(on)
+    on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+    await said($, 'm0')
+    await $.tool.call({ tool, tool_use_id: 'b1', command: 'ls', file_path: '/p/a.txt' } as any)
+    const row = await mountRow($, tool, 'x', { input: { command: 'ls', file_path: '/p/a.txt' } }, '/p/a.txt', 'b1')
+    await shellNotice($, undefined, npmTest, DONE)
+    expect(await textOf(row, 'b1')).toBe(`◼ ${noun} · Finished (1)`)
   })
 }
 
@@ -2238,27 +2553,27 @@ test('a running Bash call drawn as its own row keeps its native row', async ($, 
   expect(await drawn($, 'Bash', undefined, { isRunning: true, input: { command: 'sleep 9' } })).toBe('native')
 })
 
-test('an errored Bash edit folds as a failed Ran row, keeps its error under it, and its group folds with no counts', async ($, on) => {
+test('an errored Bash edit folds with its writes counted and hides the engine block', async ($, on) => {
   const seen = seenResult(on)
   bashFs(on, { '/p/a.txt': 'a\n' }, files => (files['/p/a.txt'] = 'b\n'), true)
   const command = 'echo b > a.txt; false'
   await bash($, command)
   const ui = await useRow($, call('b1', 'Bash', { command }, { isErrored: true }))
-  expect(await textOf(ui, 'fold:b1')).toBe('● Ran (echo b > a.txt; false)  failed  +1 −1')
+  expect(await textOf(ui, 'fold:b1')).toBe('◼ Ran (1 command) · Edited (1 file) · 1 failed  +1 −1')
   await click(ui, 'fold:b1')
   expect(await treeOf(ui)).toEqual(['  └ Updated (a.txt)  +1 −1'])
   const result = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'ToolResult', requestId: 'b1',
     props: { tool_use_id: 'b1', tool: 'Bash', output: { stderr: 'boom', bashEditDiff: { files: [] } }, isErrored: true }, viewport: VIEW })
-  expect((await result.find({ type: 'Text' }))?.text).toBe('native block')
+  expect((await result.find({ type: 'Text' }))?.text).toBeUndefined()
   expect(seen.at(-1)).toEqual({ stderr: 'boom' })
 })
 
-test('a group of one errored Bash call reads failed, with no counts', async ($, on) => {
+test('a group of one errored Bash call reads failed, with its writes counted', async ($, on) => {
   native(on)
   bashFs(on, { '/p/a.txt': 'a\n' }, files => (files['/p/a.txt'] = 'b\n'), true)
   const command = 'echo b > a.txt; false'
   await bash($, command)
-  expect(await groupOf($, [call('b1', 'Bash', { command }, { isErrored: true })])).toBe('◼ Ran (1 command) · 1 failed')
+  expect(await groupOf($, [call('b1', 'Bash', { command }, { isErrored: true })])).toBe('◼ Ran (1 command) · Edited (1 file) · 1 failed  +1 −1')
 })
 
 test('the same errored Bash call as a row, then in a group, joins one run once', async ($, on) => {
@@ -2267,7 +2582,7 @@ test('the same errored Bash call as a row, then in a group, joins one run once',
   const command = 'echo b > a.txt; false'
   await bash($, command)
   await useRow($, call('b1', 'Bash', { command }, { isErrored: true }))
-  expect(await groupOf($, [call('b1', 'Bash', { command }, { isErrored: true })])).toBe('◼ Ran (1 command) · 1 failed')
+  expect(await groupOf($, [call('b1', 'Bash', { command }, { isErrored: true })])).toBe('◼ Ran (1 command) · Edited (1 file) · 1 failed  +1 −1')
 })
 
 test('a live call as a row, then in a finished group with a new call, folds both calls on the rail', async ($, on) => {
@@ -2316,9 +2631,9 @@ test('a parsed Bash write whose engine diff names its file by another path stays
   expect(await textOf(ui, 'fold:b1')).toBe('◼ Ran (1 command) · Edited (1 file)  +1 −1')
 })
 
-test('a reloaded errored Bash edit folds from the engine diff as a failed Ran row', async ($, on) => {
+test('a reloaded errored Bash edit folds from the engine diff with its writes counted', async ($, on) => {
   native(on)
-  expect(await textOf(await useRow($, reloaded('python fix.py', [HUNK], {}), { isErrored: true }), 'fold:b1')).toBe('● Ran (python fix.py)  failed  +1 −1')
+  expect(await textOf(await useRow($, reloaded('python fix.py', [HUNK], {}), { isErrored: true }), 'fold:b1')).toBe('◼ Ran (1 command) · Edited (1 file) · 1 failed  +1 −1')
 })
 
 test('a Bash write whose record the 500 cap dropped draws a Ran header, not the native row', async ($, on) => {
@@ -2498,12 +2813,12 @@ test("a group's script calls each draw their output under their own row", async 
   expect(await treeOf(ui)).toEqual(['  ├ Read (a.txt)', '  ├ Updated (a.txt)  +1 −1', '  ├ one', '  ├ Updated (c.txt)  +1 −1', '  └ two'])
 })
 
-test('an errored script call shows its output while closed', async ($, on) => {
+test('an errored script call folds and hides its block', async ($, on) => {
   native(on)
   gitFs(on, { '/p/a.txt': 'a\n' }, { '/p/a.txt': 'a\n' }, files => (files['/p/a.txt'] = 'b\n'))
   await bash($, 'python fix.py')
-  await useRow($, call('b1', 'Bash', { command: 'python fix.py' }))
-  expect(await scriptResult($, true)).toBe('native block')
+  await useRow($, call('b1', 'Bash', { command: 'python fix.py' }, { isErrored: true }))
+  expect(await scriptResult($, true)).toBeUndefined()
 })
 
 test('an old script row folds as a plain command once its edit record is dropped', async ($, on) => {
@@ -3010,6 +3325,18 @@ test('a group the engine re-keys keeps its rail', async ($, on) => {
   expect(await rail(final, OWN)).toBe(1)
 })
 
+test('a group under a break row keeps its two blank lines once the engine re-keys it', async ($, on) => {
+  native(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
+  await said($, 'a1')
+  await breakRow($, 'Placed', breakRows[1][2])
+  const live = await mountGroup($, 'collapsed-toolu_x000', reads('r1', 'r2'))
+  await live.unmount()
+  const final = await mountGroup($, 'collapsed-uuid', reads('r1', 'r2'))
+  expect(await rail(final, GAP)).toBe(0)
+  expect((await final.find({ type: 'Box' }))?.props.marginTop).toBe(2)
+})
+
 test('an agent launch row with a reply below it stays forked when a later section holds its finish row', async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
@@ -3099,12 +3426,11 @@ test('a lone Bash command folds into one Ran row inside the rail, drops its outp
   expect(await treeOf(ui)).toEqual(['  └ ls'])
 })
 
-test('a lone errored Read sits inside the rail with its failed row', async ($, on) => {
+test('a lone errored Read folds inside the rail', async ($, on) => {
   await saidFirst($, on)
   const ui = await mountRow($, 'Read', 'Error: nope', { isErrored: true }, '/p/a.txt', 'r1')
-  expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● Read (a.txt)  failed')
-  // One rail line beside the title, one beside the reason.
-  expect((await ui.find({ type: 'Text', text: /^│ \n│ $/ }))).toBeDefined()
+  expect(await textOf(ui, 'fold:r1')).toBe('◼ Read (1 file) · 1 failed')
+  expect(await rail(ui, OWN)).toBe(1)
 })
 
 test('a lone MCP call folds into one Called row, inside the rail', async ($, on) => {
@@ -3114,10 +3440,10 @@ test('a lone MCP call folds into one Called row, inside the rail', async ($, on)
   expect(await rail(ui, OWN)).toBe(1)
 })
 
-test('a lone errored Bash command draws its failed row', async ($, on) => {
+test('a lone errored Bash command folds with its failure', async ($, on) => {
   await saidFirst($, on)
   const ui = await mountRow($, 'Bash', { stderr: 'x' }, { input: { command: 'ls' }, isErrored: true }, '', 'b1')
-  expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● Bash (ls)  failed')
+  expect(await textOf(ui, 'fold:b1')).toBe('◼ Ran (1 command) · 1 failed')
 })
 
 test('off the fullscreen layout a lone Read keeps the native row', async ($, on) => {
@@ -3132,7 +3458,7 @@ test('an open fold shows a failed WebFetch error text', async ($, on) => {
   await mountRow($, 'WebFetch', 'Error: refused', { input: { url: 'https://x.y' }, isErrored: true }, '', 'w1')
   await click(first, 'fold:r1')
   const texts = (await first.findAll({ type: 'Text' })).map((x: any) => x.text)
-  expect(texts).toContain('    Error: refused')
+  expect(texts).toContain('    refused')
 })
 
 test('an open fold shows a stopped task by its command', async ($, on) => {
@@ -3145,14 +3471,15 @@ test('an open fold shows a stopped task by its command', async ($, on) => {
   expect(texts).toContain('  └ sleep 9')
 })
 
-test('a failed lone SendMessage draws its failed row with the reason, inside the rail', async ($, on) => {
+test('a failed lone SendMessage folds, and its reason shows when open, inside the rail', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'a1')
   const ui = await mountRow($, 'SendMessage', 'No agent named nope', { isErrored: true, input: { to: 'nope', message: 'hi' } }, '', 'm1')
   expect(await rail(ui, GAP)).toBe(1)
-  expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● SendMessage (nope)  failed')
-  expect(await ui.find({ type: 'Text', text: 'No agent named nope' })).toBeDefined()
+  expect(await textOf(ui, 'fold:m1')).toBe('◼ Sent (1 message) · 1 failed')
+  await click(ui, 'fold:m1')
+  expect(await ui.find({ type: 'Text', text: '    No agent named nope' })).toBeDefined()
 })
 
 test('an open fold shows a sent message by its recipient and first line', async ($, on) => {
@@ -3202,7 +3529,7 @@ test('hideEditDiff false keeps agent rows native', async ($, on) => {
   expect(await drawn($, 'Agent', agentDone, { input: { description: 'Say hi' } })).toBe('native')
 })
 
-test('a notification the engine draws leaves the last agent row its corner', async ($, on) => {
+test('a notification the engine draws sits on the rail, so the agent row above it forks', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   on('ui.render', { component: 'UserMessage' }, () => ({ type: 'Text' as const, children: ['note'] }))
@@ -3212,7 +3539,7 @@ test('a notification the engine draws leaves the last agent row its corner', asy
     props: { text: 'done', origin: { kind: 'task-notification' }, task: { toolUseId: 'none', status: 'completed' } } })
   await agent.unmount()
   const again = await mountRow($, 'Agent', agentDone, { input: { description: 'Slow task' } }, '/p/a.txt', 'g1')
-  expect(await rail(again, /^╰─$/)).toBe(1)
+  expect(await rail(again, /^├─$/)).toBe(1)
 })
 
 test('a lone Edit folds into an Edited header', async ($, on) => {
@@ -3311,6 +3638,66 @@ test('the row after a one-image prompt paints its rail over the image row', asyn
   expect(await gaps(row)).toEqual({ marginTop: -1, gaps: 2 })
 })
 
+const failedResult = ($: any, tool: string, output: string, id: string) =>
+  $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'ToolResult', requestId: id,
+    props: { tool_use_id: id, tool, output, isErrored: true }, viewport: VIEW })
+
+test('an Agent call with invalid input draws no row, so its result row takes the rail right under the card and gives ╭', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  const error = 'InputValidationError: name must start with a letter or digit'
+  const row = await mountRow($, 'Agent', error, { isErrored: true, input: { description: 'Slow task', name: 'bashō' } }, '', 'g1')
+  expect(await rail(row, /^│ ?$/)).toBe(0)
+  const result = await failedResult($, 'Agent', error, 'g1')
+  expect(await rail(result, /^│$/)).toBe(0)
+  expect(await rail(result, /^│ $/)).toBe(1)
+})
+
+test('an invalid-input result row drawn before its call row gets the rail once the call row draws', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  const error = 'InputValidationError: name must start with a letter or digit'
+  const result = await failedResult($, 'Agent', error, 'g1')
+  await mountRow($, 'Agent', error, { isErrored: true, input: { description: 'Slow task', name: 'bashō' } }, '', 'g1')
+  expect(await rail(result, /^│ $/)).toBe(1)
+})
+
+test('a failed Skill result row drawn before its call row, mid-turn, gets the rail once the call row draws', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  const error = 'Error: Unknown skill: nope'
+  const result = await failedResult($, 'Skill', error, 's1')
+  await mountRow($, 'Skill', error, { isErrored: true, input: { skill: 'nope' } }, '', 's1')
+  expect(await rail(result, /^│ $/)).toBe(1)
+})
+
+test('after an image prompt, an invalid-input result row still paints its rail over the image row', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'look [Image #2]')
+  const error = 'InputValidationError: name must start with a letter or digit'
+  await mountRow($, 'Agent', error, { isErrored: true, input: { description: 'Slow task', name: 'bashō' } }, '', 'g1')
+  const result = await failedResult($, 'Agent', error, 'g1')
+  expect(await gaps(result)).toEqual({ marginTop: -1, gaps: 1 })
+})
+
+test('a failed Skill call keeps its native row and result row on the rail and gives ╭', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  const error = 'Error: Unknown skill: nope'
+  const row = await mountRow($, 'Skill', error, { isErrored: true, input: { skill: 'nope' } }, '', 's1')
+  // The engine draws a blank row above the call row's text.
+  expect(await rail(row, /^│ \n│ $/)).toBe(1)
+  const result = await failedResult($, 'Skill', error, 's1')
+  expect(await rail(result, /^│$/)).toBe(0)
+  expect(await rail(result, /^│ $/)).toBe(1)
+})
+
 test('two images: the row after paints over both', async ($, on) => {
   native(on)
   nativePrompt(on)
@@ -3398,6 +3785,152 @@ test('the reply after a call with a hook message paints the rail over its wrappe
   expect(await gaps(ui)).toEqual({ marginTop: -2, gaps: 2 })
 })
 
+// The engine draws `∷ Ran N stop hooks` and one `⎿  Stop hook says:` row per context entry between two replies.
+const stopSummary = (ctx: string[]) => ({ type: 'system', subtype: 'stop_hook_summary', uuid: 'sum1', hookAdditionalContext: ctx })
+const nextReply = async ($: any, on: any, rows: object[]) => {
+  native(on)
+  nativePrompt(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  transcript(on, '/t/s.jsonl', [sentRow, { type: 'assistant', uuid: 'm1' }, ...rows])
+  await prompt($, 'hi')
+  await reply($, 'm1')
+  const ui = await reply($, 'm2')
+  await ui.redraw()
+  return ui
+}
+
+test('the reply after stop hook rows paints the rail beside them and leaves the ∷ row bare', async ($, on) => {
+  // `Stop hook says: ` and 100 more characters: 2 lines at 80 columns, plus the ∷ row.
+  const ui = await nextReply($, on, [stopSummary([TWO]), { type: 'assistant', uuid: 'm2' }])
+  const root = await ui.find({ type: 'Box' })
+  expect(root.props.marginTop).toBe(-3)
+  expect(root.children[0].type).toBe('Box')
+  expect(root.children[0].props.height).toBe(1)
+  expect(root.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length).toBe(2)
+})
+
+// Live on 2.1.346 a stop hook's context made Claude run a command first: a tool row, not a reply, came next.
+const stopBash = [call('t1', 'Bash', { command: 'ls' })]
+const toolRows: Record<string, ($: any) => Promise<any>> = {
+  group: $ => mountGroup($, 'collapsed-t1', stopBash),
+  lone: $ => mountRow($, 'Edit', patch('+b'), {}, '/p/a.txt', 't1'),
+  // The engine re-keys a group once it ends: the new row's neighbour is the old row, not the reply.
+  're-keyed group': async $ => (await mountGroup($, 'collapsed-t1', stopBash), mountGroup($, 'collapsed-m2', stopBash)),
+}
+for (const [kind, mountTool] of Object.entries(toolRows))
+  test(`a ${kind} tool row after stop hook rows paints the rail beside them and leaves the ∷ row bare`, async ($, on) => {
+    native(on)
+    nativePrompt(on)
+    on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+    const use = { type: 'assistant', uuid: 'm2', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }
+    transcript(on, '/t/s.jsonl', [sentRow, { type: 'assistant', uuid: 'm1' }, stopSummary([TWO]), use])
+    await prompt($, 'hi')
+    await reply($, 'm1')
+    const ui = await mountTool($)
+    await ui.redraw()
+    const root = await ui.find({ type: 'Box' })
+    expect(root.props.marginTop).toBe(-3)
+    expect(root.children[0].props.height).toBe(1)
+    expect(root.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length).toBe(2)
+  })
+
+test('a group re-keyed with the hidden intent call first still paints the rail beside stop hook rows', async ($, on) => {
+  // The engine groups margin's intent call with the next call once the group ends, as after a reload.
+  native(on)
+  nativePrompt(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  const intent = { type: 'assistant', uuid: 'm2', message: { content: [{ type: 'tool_use', id: 'i1', name: 'mcp__margin__intent', input: {} }] } }
+  const result = { type: 'user', uuid: 'u1', message: { content: [{ type: 'tool_result', tool_use_id: 'i1' }] } }
+  const use = { type: 'assistant', uuid: 'm3', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }
+  transcript(on, '/t/s.jsonl', [sentRow, { type: 'assistant', uuid: 'm1' }, stopSummary([TWO]), intent, result, use])
+  await prompt($, 'hi')
+  await reply($, 'm1')
+  await mountGroup($, 'collapsed-t1', stopBash)
+  const ui = await mountGroup($, 'collapsed-m2', [call('i1', 'mcp__margin__intent', {}), ...stopBash])
+  await ui.redraw()
+  expect((await ui.find({ type: 'Box' })).props.marginTop).toBe(-3)
+})
+
+test('a tool row after the reply under stop hook rows paints no second rail: the reply took them', async ($, on) => {
+  // The stop hook's context made Claude say a line, then run a command.
+  native(on)
+  nativePrompt(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  const spoken = { type: 'assistant', uuid: 'm2', message: { content: [{ type: 'text', text: 'Running it.' }] } }
+  const use = { type: 'assistant', uuid: 'm3', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }
+  transcript(on, '/t/s.jsonl', [sentRow, { type: 'assistant', uuid: 'm1' }, stopSummary([TWO]), spoken, use])
+  await prompt($, 'hi')
+  await reply($, 'm1')
+  await (await reply($, 'm2')).redraw()
+  const ui = await mountGroup($, 'collapsed-t1', stopBash)
+  await ui.redraw()
+  const root = await ui.find({ type: 'Box' })
+  expect(root).toBeDefined()
+  expect(root.props.marginTop ?? 0).toBeGreaterThanOrEqual(0)
+})
+
+test('on resume the group drawn without the intent call owns its run: it draws the fold and the stop rail', async ($, on) => {
+  // Live on 2.1.346: before margin loads the engine groups its intent call with the next call; once loaded it draws
+  // the intent call alone and regroups the rest, placed after the reply below.
+  native(on)
+  nativePrompt(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  const intent = { type: 'assistant', uuid: 'm2', message: { content: [{ type: 'tool_use', id: 'i1', name: 'mcp__margin__intent', input: {} }] } }
+  const result = { type: 'user', uuid: 'u1', message: { content: [{ type: 'tool_result', tool_use_id: 'i1' }] } }
+  const use = { type: 'assistant', uuid: 'm3', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }
+  transcript(on, '/t/s.jsonl', [sentRow, { type: 'assistant', uuid: 'm1' }, stopSummary([TWO]), intent, result, use])
+  await prompt($, 'hi')
+  await reply($, 'm1')
+  await mountGroup($, 'collapsed-m2', [call('i1', 'mcp__margin__intent', {}), ...stopBash])
+  await reply($, 'm4')
+  const ui = await mountGroup($, 'collapsed-m3', stopBash)
+  await ui.redraw()
+  expect((await ui.find({ type: 'Box' })).props.marginTop).toBe(-3)
+  expect(await ui.find({ type: 'Client' })).toBeDefined()
+})
+
+test('a reply after a reply with no stop hook rows does not reach up, and its later draws read nothing', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  const file = chained([sentRow, { type: 'assistant', uuid: 'm1' }, stopSummary([]), { type: 'assistant', uuid: 'm2' }]).map(r => JSON.stringify(r)).join('\n') + '\n'
+  let reads = 0
+  on('session.info', () => ({ value: { transcriptPath: '/t/s.jsonl' } }))
+  on('fs.read', (_: any, e: any) => (reads++, { value: file.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? file.length)) }))
+  await prompt($, 'hi')
+  await reply($, 'm1')
+  const ui = await reply($, 'm2')
+  await ui.redraw()
+  expect(await ui.find({ type: 'Box' })).toBeUndefined()
+  const once = reads
+  for (let i = 0; i < 3; i++) await ui.redraw()
+  expect(reads).toBe(once)
+})
+
+test('a reply drawn before its row is written reads again while the stop summary waits for it', async ($, on) => {
+  // Live on 2.1.346 the reply's last draw came before its transcript row, so one read found nothing.
+  native(on)
+  nativePrompt(on)
+  const clock = mock.clock(on, { now: 0 })
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  const rows = chained([sentRow, { type: 'assistant', uuid: 'm1' }, stopSummary([TWO]), { type: 'assistant', uuid: 'm2' }])
+  const text = (n: number) => rows.slice(0, n).map(r => JSON.stringify(r)).join('\n') + '\n'
+  let file = text(3)
+  let reads = 0
+  on('session.info', () => ({ value: { transcriptPath: '/t/s.jsonl' } }))
+  on('fs.read', (_: any, e: any) => (reads++, { value: file.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? file.length)) }))
+  await prompt($, 'hi')
+  await reply($, 'm1')
+  const ui = await reply($, 'm2')
+  await ui.redraw()
+  file = text(4)
+  const before = reads
+  await clock.advance(100)
+  expect(reads).toBeGreaterThan(before)
+  // No hand redraw: the retry's own redraw must bring the rail.
+  expect((await ui.find({ type: 'Box' }))?.props.marginTop).toBe(-3)
+})
+
 test('a tool row paints no rail over hook rows: the engine draws them after the whole block of tool rows', async ($, on) => {
   native(on)
   nativePrompt(on)
@@ -3407,6 +3940,18 @@ test('a tool row paints no rail over hook rows: the engine draws them after the 
   const row = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r2')
   await row.redraw()
   expect((await row.find({ type: 'Box' }))?.props.marginTop).not.toBe(-1)
+})
+
+test('a finish row that starts its own run paints the rail over the hook rows above it', async ($, on) => {
+  finished(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
+  transcript(on, '/t/s.jsonl', [sentRow, ...hookSaid('r1', 'short')])
+  await $.tool.call({ tool: 'Bash', tool_use_id: 's1', command: 'sleep 1', run_in_background: true } as any)
+  await prompt($, 'hi')
+  await mountRow($, 'Bash', 'x', { input: { command: 'ls' } }, '', 'r1')
+  const fin = await finishRow($, 's1', { status: 'completed', durationMs: 1000 })
+  await fin.redraw()
+  expect((await fin.find({ type: 'Box' }))?.props.marginTop).toBe(-1)
 })
 
 test('a group that grew counts the hook rows of every call it holds now', async ($, on) => {
@@ -3495,6 +4040,32 @@ test('a call with no hook message leaves the next row alone', async ($, on) => {
   await ui.redraw()
   expect((await ui.find({ type: 'Box' }))?.props.marginTop).toBeUndefined()
 })
+
+// Live on 2.1.346: a Read that loads a folder's CLAUDE.md gets a `⎿ Loaded` row right under its own row, between tool rows.
+const loaded = [
+  { type: 'assistant', uuid: 'm1', message: { content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: {} }] } },
+  { type: 'user', uuid: 'res-r1', message: { content: [{ type: 'tool_result', tool_use_id: 'r1' }] } },
+  // A hook row that draws nothing still passes the chain on.
+  att('hook_success', { hookEvent: 'PostToolUse', toolUseID: 'r1' }),
+  att('nested_memory', { path: '/p/sub/CLAUDE.md' }),
+]
+const afterLoad: Record<string, ($: any) => Promise<any>> = {
+  group: $ => mountGroup($, 'collapsed-m2', [call('t2', 'Bash', { command: 'ls' })]),
+  lone: $ => mountRow($, 'Edit', patch('+b'), {}, '/p/b.txt', 't2'),
+  reply: $ => reply($, 'm2'),
+}
+for (const [kind, mountNext] of Object.entries(afterLoad))
+  test(`a ${kind} row under a call's memory load row paints the rail over it`, async ($, on) => {
+    native(on)
+    nativePrompt(on)
+    on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+    transcript(on, '/t/s.jsonl', [sentRow, ...loaded])
+    await prompt($, 'hi')
+    await mountGroup($, 'collapsed-m1', [call('r1', 'Read', { file_path: '/p/a.txt' })])
+    const ui = await mountNext($)
+    await ui.redraw()
+    expect(await gaps(ui)).toEqual({ marginTop: -1, gaps: 1 })
+  })
 
 test('a handoff quoting @a.md and [Image #1] paints over no engine rows: a plugin prompt expands neither', async ($, on) => {
   native(on)
@@ -3670,6 +4241,89 @@ for (const [name, want, setup] of [
   })
 }
 
+const monitorInput = { input: { description: 'CI checks', command: 'gh pr checks' } }
+const monitorResult = ($: any, viewport: object = VIEW) =>
+  $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'ToolResult', requestId: 'm1',
+    props: { tool_use_id: 'm1', tool: 'Monitor', output: { taskId: 'k1', timeoutMs: 1000, persistent: false }, isErrored: false }, viewport })
+// A Monitor event names no call; its last notification does, with a status.
+const monitorEvent = ($: any, task: object = { id: 'k1' }, viewport: object = VIEW) =>
+  $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
+    props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task }, viewport })
+
+// A rail as tall as the engine's row, whose text may wrap: anchored to its top and bottom, and cut there.
+const fitted = async (ui: any) => (await ui.findAll({ type: 'Box' })).filter(({ props: p, text }: any) =>
+  p.position === 'absolute' && p.top === 0 && p.bottom === 0 && p.overflow === 'hidden' && /^│(\n│)+$/.test(text)).length
+
+test('a Monitor call keeps its native row and result row on the rail and gives ╭', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  const row = await mountRow($, 'Monitor', { taskId: 'k1' }, monitorInput, '', 'm1')
+  // The engine's row holds its own blank line above, so the rail adds no gap row.
+  expect(await fitted(row)).toBe(1)
+  expect(await rail(row, GAP)).toBe(0)
+  const result = await monitorResult($)
+  expect(await fitted(result)).toBe(1)
+  expect(await rail(result, GAP)).toBe(0)
+})
+
+test('a failed Monitor call has one blank row above it, as a running one', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  const row = await mountRow($, 'Monitor', 'Error: no such command', { ...monitorInput, isErrored: true }, '', 'm1')
+  expect(await fitted(row)).toBe(1)
+  expect(await rail(row, GAP)).toBe(0)
+})
+
+test('a running Monitor call sits on the rail', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  await prompt($, 'hi')
+  const row = await mountRow($, 'Monitor', undefined, { ...monitorInput, isRunning: true }, '', 'm1')
+  expect(await fitted(row)).toBe(1)
+})
+
+for (const [name, task] of [
+  ['a Monitor event', { id: 'k1' }],
+  ["a Monitor's last notification", { id: 'k1', toolUseId: 'm1', status: 'completed' }],
+] as const) {
+  test(`${name} keeps its native row on the rail`, async ($, on) => {
+    native(on)
+    nativePrompt(on)
+    await prompt($, 'hi')
+    await mountRow($, 'Monitor', { taskId: 'k1' }, monitorInput, '', 'm1')
+    const row = await monitorEvent($, task)
+    expect(await fitted(row)).toBe(1)
+    expect(await rail(row, GAP)).toBe(0)
+  })
+}
+
+test('the gap row above a reply draws │ for a Monitor event above', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
+  await prompt($, 'hi')
+  await said($, 'a1')
+  await monitorEvent($)
+  expect((await railBox(await onScreenReply($, 'a2')))?.top).toBe(0)
+})
+
+test('Monitor rows off the fullscreen layout stay native', async ($, on) => {
+  native(on)
+  nativePrompt(on)
+  const view = { columns: 80, rows: 20, isFullscreen: false }
+  const rows = [await mountRow($, 'Monitor', { taskId: 'k1' }, monitorInput, '', 'm1', view), await monitorResult($, view), await monitorEvent($, { id: 'k1' }, view)]
+  for (const row of rows) expect(await row.find({ type: 'Box' }).catch(() => undefined)).toBeUndefined()
+})
+
+test('after a reload, the gap row above a reply that is the first row drawn draws │', async ($, on) => {
+  native(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'hi' }] }) as any)
+  expect((await railBox(await onScreenReply($, 'm1')))?.top).toBe(0)
+})
+
 test('the gap row above a reply draws │ for a finish row above: 1', async ($, on) => {
   finished(on)
   nativePrompt(on)
@@ -3736,6 +4390,17 @@ test('a reply after a summary row gets a gap', async ($, on) => {
   await replyAt($, 'a0', onScr(4), 80, { isSummary: true })
   expect(await railBox(await replyAt($, 'a1', onScr(4)))).toEqual({ n: 4, top: 0 })
 })
+
+for (const [name, component, props] of breakRows) {
+  test(`a reply under ${name} gets a second blank line, with no rail up into it`, async ($, on) => {
+    railSetup(on)
+    await replyAt($, 'a0', onScr(4))
+    await breakRow($, component, props)
+    const ui = await replyAt($, 'a1', onScr(4))
+    expect(await railBox(ui)).toEqual({ n: 3, top: 1 })
+    expect((await ui.find({ type: 'Box' }))?.props.marginTop).toBe(1)
+  })
+}
 
 test('the rail Box is the first child of its wrapper, before the reply tree', async ($, on) => {
   railSetup(on)
@@ -3863,24 +4528,23 @@ test('a reply whose text lands after the tool row below it draws │ on its gap 
   expect((await railBox(await onScreenReply($, 'm1')))?.top).toBe(0)
 })
 
-test("a group of margin's hidden intent and one failed call draws the failed row, not a fold", async ($, on) => {
+test("a group of margin's hidden intent and one failed call folds with the denial's reason", async ($, on) => {
   native(on)
   const denied = 'Permission to use Bash has been denied because Claude Code is running in don\'t ask mode.\nIMPORTANT: stop.'
   const ui = await group($, [call('i1', 'mcp__margin__intent', {}, { output: 'ok' }), call('b1', 'Bash', { command: 'cat x' }, { isErrored: true, output: denied })])
-  expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● Bash (cat x)  failed')
-  expect(await ui.find({ type: 'Text', text: 'Permission to use Bash has been denied because Claude Code is running in' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: "don't ask mode." })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '… +1 lines' })).toBeDefined()
+  expect(await textOf(ui, `fold:g${groups}`)).toBe('◼ Ran (1 command) · 1 failed')
+  await click(ui, `fold:g${groups}`)
+  expect(await ui.find({ type: 'Text', text: "    Permission to use Bash has been denied because Claude Code is running in don't ask mode." })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '    … +1 lines' })).toBeDefined()
 })
 
-test("a failed call drawn on its own, then regrouped with margin's hidden intent, keeps its failed row", async ($, on) => {
+test("a failed call drawn on its own, then regrouped with margin's hidden intent, keeps its fold", async ($, on) => {
   native(on)
   const denied = 'Permission to use Bash has been denied because Claude Code is running in don\'t ask mode.\nIMPORTANT: stop.'
   const b1 = call('b1', 'Bash', { command: 'cat x' }, { isErrored: true, output: denied })
   await useRow($, b1)
   const ui = await group($, [call('i1', 'mcp__margin__intent', {}, { output: 'ok' }), b1])
-  expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● Bash (cat x)  failed')
-  expect(await ui.find({ type: 'Text', text: "don't ask mode." })).toBeDefined()
+  expect(await textOf(ui, `fold:g${groups}`)).toBe('◼ Ran (1 command) · 1 failed')
 })
 
 test('a group with one failed call among others still folds with its count', async ($, on) => {
@@ -3892,7 +4556,7 @@ test('a group with one failed call among others still folds with its count', asy
 test('a failed row keeps `failed` on screen under a long command, and wraps a long error to 3 rows', async ($, on) => {
   native(on)
   const command = `npm run build -- --filter ${'x'.repeat(120)}`
-  const ui = await mountRow($, 'Bash', { stderr: 'y '.repeat(400) }, { input: { command }, isErrored: true }, '', 'b1')
+  const ui = await mountRow($, 'Bash', { stderr: 'y '.repeat(400) }, { input: { command }, isErrored: true }, '', 'b1', { ...VIEW, isFullscreen: false })
   const title = (await ui.find({ type: 'Text', text: /^● Bash/ }))?.text ?? ''
   expect(title.endsWith('…)  failed')).toBe(true)
   expect(title.length).toBeLessThanOrEqual(78)
@@ -3904,7 +4568,7 @@ test('a failed row keeps `failed` on screen under a long command, and wraps a lo
 
 test('a denial that names the command shows only its reason', async ($, on) => {
   native(on)
-  const ui = await mountRow($, 'Bash', 'Permission to use Bash with command rm x has been denied.\nIMPORTANT: stop.', { input: { command: 'rm x' }, isErrored: true }, '', 'b1')
+  const ui = await mountRow($, 'Bash', 'Permission to use Bash with command rm x has been denied.\nIMPORTANT: stop.', { input: { command: 'rm x' }, isErrored: true }, '', 'b1', { ...VIEW, isFullscreen: false })
   expect(await ui.find({ type: 'Text', text: 'Permission to use Bash with command rm x has been denied.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '… +1 lines' })).toBeDefined()
 })
@@ -3914,3 +4578,411 @@ test('a wrapped refusal keeps the native row', async ($, on) => {
   expect(await drawn($, 'Edit', "<tool_use_error>The user doesn't want to proceed with this tool use.</tool_use_error>", { isErrored: true })).toBe('native')
 })
 
+const SAMPLE = `@@ -40,4 +40,4 @@ function check(token)
+ const exp = token.exp
+-if (now < exp) {
++if (now <= exp) {
+   return true
+ }
+@@ -12,3 +12,4 @@ const defaults = {
+   timeout: 5,
+-  retries: 1,
++  retries: 3,
++  backoff: 'exponential',
+   // keep the default
+@@ -20,1 +21,1 @@ ## Test
+-Run the fast tests first, then lint.
++Run the full suite first, then lint.
+@@ -88,2 +89,4 @@
+ ## Install
++Run \`./install.sh\` from the clone root.
++It links \`~/.claude\` into the clone.
+@@ -3,1 +3,1 @@ # Title
+-A plugin that draws tables in the chat.
++Folio redraws chat rows: tables, code cards, folds and diffs.`
+const fence = (body: string) => '```diff\n' + body + '\n```'
+const mountDiff = ($: any, requestId: string, text: string, columns: number) =>
+  $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true }, viewport: { columns, rows: 20 } })
+const count = async (ui: any, { text, ...props }: { text?: string; [k: string]: unknown }) =>
+  (await ui.findAll({ type: 'Text' })).filter((x: any) => (text === undefined || x.text === text) && Object.entries(props).every(([k, v]) => x.props[k] === v)).length
+
+test('a diff fence at 140 columns draws 4 pairs and 1 one-sided card', async ($, on) => {
+  const ui = await mountDiff($, 'd1', fence(SAMPLE), 140)
+  expect(await count(ui, { text: 'Before', bold: true })).toBe(4)
+  expect(await count(ui, { text: 'After', bold: true })).toBe(5)
+  expect(await count(ui, { text: ' → ' })).toBe(4)
+  expect(await count(ui, { backgroundColor: 'diffRemovedWord' })).toBe(4)
+  expect(await count(ui, { backgroundColor: 'diffAddedWord' })).toBe(7)
+  expect(await count(ui, { color: '#808286' })).toBe(4)
+  expect(await count(ui, { color: 'promptBorder' })).toBeGreaterThan(0)
+  expect((await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.marginTop === 1)).toHaveLength(5)
+})
+const copyKeys = async (ui: any) => (await ui.findAll({ type: 'Button' })).map((b: any) => b.props.key).filter((k: string) => k.startsWith('copy:'))
+test('each diff card has its own Copy, hidden until hover, that copies its side', async ($, on) => {
+  const w = fenced(on)
+  const ui = await mountDiff($, 'd2', fence(SAMPLE), 140)
+  const sides = ['0:l', '0:r', '1:l', '1:r', '2:l', '2:r', '3:r', '4:l', '4:r']
+  expect(await copyKeys(ui)).toEqual(sides.map(s => `copy:d2:0:${s}`))
+  // The test tree carries no hover props, so the reveal on hover is checked live.
+  expect((await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none' && b.children.some((c: any) => c.type === 'Button'))).toHaveLength(9)
+  for (const s of ['0:l', '0:r', '3:r']) await ui.press({ key: `copy:d2:0:${s}` })
+  expect(w.copied).toEqual([
+    'const exp = token.exp\nif (now < exp) {\n  return true\n}',
+    'const exp = token.exp\nif (now <= exp) {\n  return true\n}',
+    '## Install\nRun `./install.sh` from the clone root.\nIt links `~/.claude` into the clone.',
+  ])
+})
+test('at 80 columns each stacked card copies its own side', async ($, on) => {
+  const w = fenced(on)
+  const ui = await mountDiff($, 'd8', fence(SAMPLE), 80)
+  const sides = ['0:l', '0:r', '1:l', '1:r', '2:l', '2:r', '3:r', '4:l', '4:r']
+  expect(await copyKeys(ui)).toEqual(sides.map(s => `copy:d8:0:${s}`))
+  await ui.press({ key: 'copy:d8:0:0:l' })
+  expect(w.copied).toEqual(['const exp = token.exp\nif (now < exp) {\n  return true\n}'])
+})
+test('a tab draws as 2 spaces, and Copy keeps the tab', async ($, on) => {
+  const w = fenced(on)
+  const ui = await mountDiff($, 'd11', fence('-\tfoo()\n+\tbar()'), 140)
+  expect((await ui.findAll({ type: 'Text' })).some((x: any) => x.text.includes('\t'))).toBe(false)
+  expect((await ui.findAll({ type: 'Text' })).some((x: any) => x.text.startsWith('  bar()'))).toBe(true)
+  await ui.press({ key: 'copy:d11:0:0:r' })
+  expect(w.copied).toEqual(['\tbar()'])
+})
+test('a diff card ends its top edge with no gap', async ($, on) => {
+  const ui = await mountDiff($, 'd9', fence(SAMPLE), 140)
+  expect(await count(ui, { text: ' ─╮' })).toBe(0)
+  expect(await count(ui, { text: '─╮' })).toBe(9)
+})
+test('diff card lines take the default colour, as reply text does', async ($, on) => {
+  const ui = await mountDiff($, 'd10', fence(SAMPLE), 140)
+  expect(await count(ui, { wrap: 'truncate-end', color: 'text' })).toBe(0)
+})
+test('at 80 columns a hunk draws Before above After, joined by a down arrow', async ($, on) => {
+  const ui = await mountDiff($, 'd3', fence(SAMPLE), 80)
+  expect(await count(ui, { text: 'Before', bold: true })).toBe(4)
+  expect(await count(ui, { text: 'After', bold: true })).toBe(5)
+  expect(await count(ui, { text: '↓', color: 'promptBorder' })).toBe(4)
+  expect(await count(ui, { text: ' → ' })).toBe(0)
+  expect(await count(ui, { text: '- ' })).toBe(0)
+  expect(await count(ui, { backgroundColor: 'diffRemovedWord' })).toBe(4)
+  expect(await count(ui, { backgroundColor: 'diffAddedWord' })).toBe(7)
+  expect(await count(ui, { text: '## Test', color: '#808286' })).toBe(1)
+})
+test('a box-drawing line too wide for its side card stacks the hunk', async ($, on) => {
+  const art = (n: number) => '└' + '─'.repeat(n - 2) + '┘'
+  const ui = await mountDiff($, 'd14', fence(`-${art(69)}\n+${art(70)}`), 108)
+  expect(await count(ui, { text: '↓', color: 'promptBorder' })).toBe(1)
+  expect(await count(ui, { text: ' → ' })).toBe(0)
+  expect(await diffRowsOf(ui, '─')).toHaveLength(2)
+})
+test('a headerless fence draws one pair', async ($, on) => {
+  const ui = await mountDiff($, 'd4', fence('-  timeout: 5\n+  timeout: 10\n   retries: 3'), 140)
+  expect(await count(ui, { text: 'Before', bold: true })).toBe(1)
+  expect(await count(ui, { text: 'After', bold: true })).toBe(1)
+  expect(await count(ui, { text: ' → ' })).toBe(1)
+})
+test('a diff fence with a quote line keeps the code card', async ($, on) => {
+  fenced(on)
+  const ui = await mountDiff($, 'd5', fence('> note\n-a\n+b'), 140)
+  expect(await count(ui, { text: 'Before' })).toBe(0)
+  expect((await ui.findAll({ type: 'Button' })).map((b: any) => b.props.key)).toContain('copy:d5:0')
+})
+test('a diff fence followed by text gives the text no bullet', async ($, on) => {
+  const firsts: boolean[] = []
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => { firsts.push(e.props.isFirstOfReply); return { type: 'Text' as const, children: [e.props.text] } })
+  await mountDiff($, 'd6', fence('-a\n+b') + '\n\nafter', 140)
+  expect(firsts).toEqual([false])
+})
+const LONG = Array.from({ length: 40 }, (_, i) => `w${i}`).join(' ')
+const diffRowsOf = async (ui: any, word: string) =>
+  (await ui.findAll({ type: 'Text' })).filter((x: any) => x.props.wrap === 'truncate-end' && x.text.includes(word)).map((x: any) => x.text as string)
+test('a line wider than its card wraps, the shading follows it, and the other side pads to its height', async ($, on) => {
+  const ui = await mountDiff($, 'd7', fence('-' + LONG + '\n+y'), 140)
+  const rows = await diffRowsOf(ui, 'w')
+  // 140 columns leave 62 cells inside the Before card.
+  expect(rows).toHaveLength(3)
+  expect(rows.every(r => r.length <= 62)).toBe(true)
+  expect(rows.join('')).toBe(LONG)
+  expect(await count(ui, { backgroundColor: 'diffRemovedWord' })).toBe(3)
+  // The space a row breaks at stays plain, so shading never ends in a blank cell.
+  expect((await ui.findAll({ type: 'Text' })).filter((x: any) => x.props.backgroundColor && x.text.endsWith(' '))).toHaveLength(0)
+  expect(await count(ui, { text: ' → ' })).toBe(1)
+  expect(await count(ui, { text: '│ ' })).toBe(6)
+})
+test('a stacked line wraps inside its full-width card', async ($, on) => {
+  const ui = await mountDiff($, 'd12', fence('-' + LONG + '\n+y'), 80)
+  const rows = await diffRowsOf(ui, 'w')
+  // 80 columns leave 72 cells inside a stacked card.
+  expect(rows).toHaveLength(3)
+  expect(rows.every(r => r.length <= 72)).toBe(true)
+  expect(rows.join('')).toBe(LONG)
+})
+test('a pair draws one arrow, on its middle row', async ($, on) => {
+  const ui = await mountDiff($, 'd13', fence(' keep1\n-old1\n+new1\n keep2\n-old2\n+new2\n keep3'), 140)
+  expect(await count(ui, { text: ' → ' })).toBe(1)
+  // keep2 is row 2 of 5 and no changed line, so a per-line arrow would miss it.
+  const arrowRows = (await ui.findAll({ type: 'Box' })).filter((b: any) => b.text.includes(' → ') && b.text.includes('│'))
+  expect(arrowRows.length).toBeGreaterThan(0)
+  expect(arrowRows.every((b: any) => b.text.includes('keep2'))).toBe(true)
+})
+
+const engineTurn = (on: any) => on('ui.render', { component: 'TurnDuration' }, () => ({ type: 'Text' as const, children: ['engine line'] }))
+const mountTurn = ($: any, id: string, props: object, viewport: object = VIEW) =>
+  $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'TurnDuration', requestId: id, props: { word: 'Crunched', durationMs: 89000, ...props }, viewport })
+
+test("the turn line closes the reply rail, with the transcript's done time", async ($, on) => {
+  engineTurn(on)
+  const at = Date.parse('2026-12-12T19:48:37Z')
+  transcript(on, '/t/s.jsonl', [{ type: 'system', subtype: 'turn_duration', uuid: 't1', timestamp: new Date(at).toISOString(), durationMs: 89000 }])
+  const ui = await mountTurn($, 't1', {})
+  expect(await ui.find({ type: 'Text', text: `✻ Crunched for 1m 29s · done ${doneAt(at)} ` })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'engine line' })).toBeUndefined()
+})
+
+test('a waiting turn line ends the rail and counts what it waits on', async ($, on) => {
+  engineTurn(on)
+  const agents = [{ id: 'a1', agentType: 'general-purpose' }, { id: 'a2', agentType: 'taster' }]
+  const ui = await mountTurn($, 'q1', { waitingFor: { agents, workflows: 1 } })
+  expect(await ui.find({ type: 'Text', text: 'engine line' })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: '╰┄' }))?.props.color).toBe('promptBorder')
+  expect((await ui.find({ type: 'Text', text: '◌' }))?.props.color).toBe('claude')
+  for (const n of ['2', '1']) {
+    const count = await ui.find({ type: 'Text', text: n })
+    expect([count?.props.color, count?.props.bold]).toEqual(['claude', true])
+  }
+  expect((await ui.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('╰┄◌ Waiting on 2 agents + 1 workflow ┄'))).toBe(true)
+  const one = await mountTurn($, 'q2', { waitingFor: { agents: [agents[0]], workflows: 0 } })
+  expect((await one.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('╰┄◌ Waiting on 1 agent ┄'))).toBe(true)
+  const flow = await mountTurn($, 'q3', { waitingFor: { agents: [], workflows: 1 } })
+  expect((await flow.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('╰┄◌ Waiting on 1 workflow ┄'))).toBe(true)
+})
+
+test("ctrl+o, windowed and empty waiting turn lines stay the engine's", async ($, on) => {
+  engineTurn(on)
+  const cases = [[{ waitingFor: { agents: [], workflows: 0 } }, VIEW], [{ isExpanded: true }, VIEW], [{}, { columns: 80, rows: 20 }]] as const
+  for (const [i, [props, viewport]] of cases.entries()) {
+    const ui = await mountTurn($, `w${i}`, props, viewport)
+    expect(await ui.find({ type: 'Text', text: 'engine line' })).toBeDefined()
+  }
+})
+
+test("the turn line's Copy shows on hover and copies the turn's last reply", async ($, on) => {
+  engineTurn(on)
+  const copied: string[] = []
+  const clock = mock.clock(on, { now: 0 })
+  on('ui.copy', (_: any, e: any) => { copied.push(e.text); return { value: { isCopied: true } } })
+  transcript(on, '/t/copy.jsonl', [
+    { type: 'assistant', uuid: 'r1', message: { content: [{ type: 'text', text: 'final **md**' }] } },
+    { type: 'system', subtype: 'turn_duration', uuid: 'c1', timestamp: '1970-01-01T00:00:00.000Z', durationMs: 3000 },
+  ])
+  const ui = await mountTurn($, 'c1', {})
+  expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('⧉ Copy')
+  expect((await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none').map((b: any) => b.children.find((c: any) => c.type === 'Button')?.props.key)).toContain('copy:turn:c1')
+  await ui.press({ key: 'copy:turn:c1' })
+  expect(copied).toEqual(['final **md**'])
+  await ui.redraw()
+  expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('✓ Copied')
+  await clock.advance(2000)
+  await ui.redraw()
+  expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('⧉ Copy')
+})
+
+// A turn whose agent was launched in the background, so its finish row may draw after the turn line.
+const turnThenAgent = async ($: any, on: any, props: object = {}, out: { clock?: any } = {}) => {
+  engineTurn(on)
+  const clock = mock.clock(on, { now: 0 })
+  finished(on)
+  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
+  await said($, 'm1')
+  await mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1')
+  const turn = await mountTurn($, 't1', props)
+  // The line counts as the last one a timer tick after its draw.
+  await clock.advance(1)
+  out.clock = clock
+  return turn
+}
+const finish = ($: any) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
+  props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed' } }, viewport: VIEW })
+
+test('a finish row right below the turn line forks its corner', async ($, on) => {
+  const turn = await turnThenAgent($, on)
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+  await finish($)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
+})
+
+// The band hears a switch of transcript only after the new view's first rows are placed, as measured live.
+// The engine draws one band, so a test unmounts the old one before the switch: a redraw would replay its view.
+const band = ($: any, id: string, view: object) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AbovePrompt', requestId: id, props: { view } as any, viewport: VIEW })
+
+test("an agent's rows, the first placed before its view is known, leave the turn line's fork to the finish row", async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
+  const out: { clock?: any } = {}
+  const turn = await turnThenAgent($, on, {}, out)
+  await mountRow($, 'Edit', patch('+b'), {}, '/p/agent.txt', 'e1')
+  const v1 = await band($, 'v1', { agentId: 'x1' })
+  await mountRow($, 'Edit', patch('+c'), {}, '/p/agent.txt', 'e2')
+  // Its view's later rows are placed long before the switch back.
+  await out.clock.advance(1000)
+  await v1.unmount()
+  await band($, 'v2', {})
+  await finish($)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
+})
+
+test('a finish row placed back in the main view before the band knows it still forks the turn line', async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
+  const turn = await turnThenAgent($, on)
+  const v1 = await band($, 'v1', { agentId: 'x1' })
+  await finish($)
+  await breakRow($, 'Placed', breakRows[1][2], 'p1')
+  await v1.unmount()
+  await band($, 'v2', {})
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
+})
+
+test("a reply placed back in the main view before the band knows it keeps the turn line's corner", async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
+  const turn = await turnThenAgent($, on)
+  const v1 = await band($, 'v1', { agentId: 'x1' })
+  await said($, 'm2')
+  await finish($)
+  await v1.unmount()
+  await band($, 'v2', {})
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+})
+
+test("an agent's finish row placed before its view is known takes back the fork it made", async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
+  const turn = await turnThenAgent($, on)
+  await finish($)
+  await band($, 'v1', { agentId: 'x1' })
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+})
+
+test('a waiting turn line forks over its finish row and keeps the fork when it turns final', async ($, on) => {
+  const waiting = await turnThenAgent($, on, { waitingFor: { agents: [{ id: 'x1', agentType: 'general-purpose', tool_use_id: 'a1' }], workflows: 0 } })
+  expect(await waiting.find({ type: 'Text', text: '╰┄' })).toBeDefined()
+  await finish($)
+  await waiting.redraw()
+  expect(await waiting.find({ type: 'Text', text: '├┄' })).toBeDefined()
+  // The engine reads `waitingFor` when the row mounts, so the final form comes with a remount.
+  await waiting.unmount()
+  const final = await mountTurn($, 't1', {})
+  expect(await final.find({ type: 'Text', text: '├─ ' })).toBeDefined()
+})
+
+test('after a reload, rows drawn in the same pass as the turn line leave its corner alone', async ($, on) => {
+  engineTurn(on)
+  finished(on)
+  const clock = mock.clock(on, { now: 0 })
+  // The transcript read takes a round trip, as in the engine: the turn line's own draw comes back first.
+  on('session.messages', (async () => { await new Promise(r => setTimeout(r, 20)); return { value: [{ role: 'user', text: 'hi' }] } }) as any)
+  const [, turn] = await Promise.all([mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1'), mountTurn($, 't1', {})])
+  await clock.advance(1)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+  // The pass may have drawn rows below the line too, so a later row does not fork it either.
+  await finish($)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+})
+
+test('a Monitor event right below the turn line forks its corner', async ($, on) => {
+  const turn = await turnThenAgent($, on)
+  await monitorEvent($)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
+})
+
+test("an agent's rows drawn before its view is known leave the turn line's fork to a Monitor event", async ($, on) => {
+  const out: { clock?: any } = {}
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
+  const turn = await turnThenAgent($, on, {}, out)
+  await mountRow($, 'Edit', patch('+b'), {}, '/p/agent.txt', 'e1')
+  const view = await band($, 'v1', { agentId: 'x1' })
+  await out.clock.advance(1000)
+  await view.unmount()
+  await band($, 'v2', {})
+  await monitorEvent($)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
+})
+
+test('an old tool row first drawn after the turn line, as on a scroll up, keeps its corner', async ($, on) => {
+  const turn = await turnThenAgent($, on)
+  await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r9')
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+})
+
+test('a reply between the turn line and a finish row keeps its corner', async ($, on) => {
+  const turn = await turnThenAgent($, on)
+  await said($, 'm2')
+  await finish($)
+  await turn.redraw()
+  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+})
+
+const LEDGER = 'Error: ledger: /p/a.txt was edited by another session 26 min ago, maybe still in progress. That session has been told and replies only if it is still changing the file. Re-read the file and run git diff on it.'
+const LEDGER_REASON = 'ledger: /p/a.txt was edited by another session 26 min ago, maybe still in progress.'
+const STEWARD = 'PreToolUse:Bash hook error: steward: Third search this turn with no Agent call. Delegate the lookup.'
+const textsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((x: any) => x.text)
+
+test('a lone failed Edit folds with its failure, hides its block, and shows its reason when open', async ($, on) => {
+  native(on)
+  const ui = await mountRow($, 'Edit', LEDGER, { isErrored: true }, '/p/a.txt', 'e1')
+  expect(await textOf(ui, 'fold:e1')).toBe('◼ Edited (1 file) · 1 failed')
+  expect((await ui.find({ type: 'Text', text: /^◼$/, in: 'fold:e1' }))?.props.color).toBe('error')
+  expect(await block($, 'Edit', LEDGER, { isErrored: true }, 'e2')).toBeUndefined()
+  await click(ui, 'fold:e1')
+  const texts = await textsOf(ui)
+  expect(texts).toContain('  └ Edit (a.txt)  failed')
+  expect(texts).toContain(`    ${LEDGER_REASON}`)
+  expect(texts).toContain('    … +1 lines')
+})
+
+test('a lone hook-blocked Bash folds with its failure and opens to the hook reason alone', async ($, on) => {
+  native(on)
+  const ui = await mountRow($, 'Bash', STEWARD, { isErrored: true, input: { command: 'grep x' } }, '', 'b1')
+  expect(await textOf(ui, 'fold:b1')).toBe('◼ Ran (1 command) · 1 failed')
+  await click(ui, 'fold:b1')
+  const texts = await textsOf(ui)
+  expect(texts).toContain('    steward: Third search this turn with no Agent call.')
+  expect(texts.some((t: string) => t.includes('hook error'))).toBe(false)
+})
+
+test('a failed Edit between two Reads stays in the one fold', async ($, on) => {
+  native(on)
+  const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
+  await mountRow($, 'Edit', LEDGER, { isErrored: true }, '/p/c.txt', 'e1')
+  await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
+  expect(await textOf(first, 'r1')).toBe('◼ Read (2 files) · Edited (1 file) · 1 failed')
+})
+
+test('a Bash write that then fails folds with its counts, and its block draws nothing', async ($, on) => {
+  native(on)
+  bashFs(on, { '/p/a.txt': 'a\n' }, files => (files['/p/a.txt'] = 'b\n'), true)
+  const command = 'echo b > a.txt; false'
+  await bash($, command)
+  const ui = await useRow($, call('b1', 'Bash', { command }, { isErrored: true, output: { stdout: '', stderr: 'boom' } }))
+  expect(await textOf(ui, 'fold:b1')).toBe('◼ Ran (1 command) · Edited (1 file) · 1 failed  +1 −1')
+  const result = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'ToolResult', requestId: 'b1',
+    props: { tool_use_id: 'b1', tool: 'Bash', output: { stderr: 'boom', bashEditDiff: { files: [] } }, isErrored: true }, viewport: VIEW })
+  expect((await result.find({ type: 'Text' }))?.text).toBeUndefined()
+  await click(ui, 'fold:b1')
+  expect(await treeOf(ui)).toEqual(['  └ Updated (a.txt)  +1 −1'])
+  expect(await textsOf(ui)).toContain('    boom')
+})
+
+test('off the fullscreen layout a lone failed Read still draws its failed row', async ($, on) => {
+  native(on)
+  const ui = await mountRow($, 'Read', 'Error: nope', { isErrored: true }, '/p/a.txt', 'r1', { columns: 80, rows: 20, isFullscreen: false })
+  expect((await ui.find({ type: 'Text', text: /failed$/ }))?.text).toBe('● Read (a.txt)  failed')
+})

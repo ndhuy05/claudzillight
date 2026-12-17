@@ -1,13 +1,19 @@
 import type { Elements, EngineInterface, Register, RenderNode, Timer, ToolGroupCall } from 'claude-code'
 
+import { mdRows, tableAt, type MdRow } from './markdown'
+import { layoutOf, pairWidths, parseDiff, type Hunk as DiffHunk } from './diff'
 import { DEFAULTS, readPalette } from './palette'
-import { callsSeen, ID_PREFIX, newScan, rowLines, sentAt, wrap } from './prompt'
+import { callsSeen, doneAt, HIDDEN_TOOLS, ID_PREFIX, INTENT_TOOL, newScan, rowLines, sentAt, stopsSeen, wrap } from './prompt'
 import type { ReadText, Scan } from './prompt'
+import { alignNumeric, isWide, padTable } from './table'
 import { tracer } from './trace'
 import { traceIo } from './trace-io'
+import { ago, LOGO, readStart, type Start } from './welcome'
 
 let LIT = DEFAULTS.shared.lit
 let FAINT = DEFAULTS.shared.faint
+let MUTED = DEFAULTS.shared.muted
+let DIVIDER = DEFAULTS.shared.tableLine
 let SKILL = DEFAULTS.hud.skill
 
 type State = 'running' | 'working' | 'remote' | 'done' | 'failed' | 'stopped' | 'interrupted'
@@ -40,7 +46,7 @@ const newFileLines = (output: { content?: string }) => (output.content ? output.
 
 // What an Edit or Write row shows in place of its result block; undefined where the engine's own rows should draw.
 function editSummary(tool: string, output: any, isErrored: boolean) {
-  // An errored edit keeps the engine's row: a denial's reason shows only there.
+  // An errored edit has no counts.
   if (!(tool in EDIT) || isErrored) return undefined
   if (!output || typeof output !== 'object' || output.staged) return undefined
   if (output.type === 'create') return { add: newFileLines(output).length, del: 0, isNew: true }
@@ -244,19 +250,21 @@ export function cutPath(path: string, max: number) {
   return (parts[0] && fits(`${parts[0]}/…`)) || fits('…') || `…${file.slice(1 - max)}`
 }
 
-// Same files in the same order as loadConfig in claude/hooks/rules-guard.mjs.
-async function readHideEditDiff($: EngineInterface, cwd: string): Promise<boolean> {
+// folio.hideEditDiff and folio.hideLastAsk; same files in the same order as loadConfig in claude/hooks/rules-guard.mjs.
+async function readFolioConfig($: EngineInterface, cwd: string): Promise<{ hide: boolean; hideAsk: boolean; top: string }> {
   const dir = (await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)) || `${(await $.env.get('HOME').catch(() => undefined)) ?? ''}/.claude`
   const top = await $.process.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel']).then(r => (r.exitCode === 0 ? r.stdout.trim() : ''), () => '')
   let hide = true
+  let hideAsk = false
   for (const f of [`${dir}/claudzilla.json`, ...(top ? [`${top}/.claude/claudzilla.json`, `${top}/.claude/claudzilla.local.json`] : [])]) {
-    const value = await $.fs.read(f).then(text => JSON.parse(text)?.folio?.hideEditDiff).catch(() => undefined)
-    if (typeof value === 'boolean') hide = value
+    const folio = await $.fs.read(f).then(text => JSON.parse(text)?.folio).catch(() => undefined)
+    if (typeof folio?.hideEditDiff === 'boolean') hide = folio.hideEditDiff
+    if (typeof folio?.hideLastAsk === 'boolean') hideAsk = folio.hideLastAsk
   }
-  return hide
+  return { hide, hideAsk, top }
 }
 
-type Part = { text: string } | { rule: string } | { code: { lang: string; body: string } }
+type Part = { text: string } | { rule: string } | { code: { lang: string; body: string } } | { table: string }
 
 // Splits a reply at frame lines and fenced blocks, outside ``` / ~~~ fences.
 export function split(text: string): Part[] {
@@ -272,7 +280,9 @@ export function split(text: string): Part[] {
     if (t) parts.push({ text: t })
     chunk = []
   }
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
     const m = line.match(/^(\s*)(`{3,}|~{3,})(.*)$/)
     const mark = m?.[2]
     // CommonMark's close: the opener's character, at least as long, nothing after it.
@@ -290,6 +300,19 @@ export function split(text: string): Part[] {
     } else if (fence) open.body.push(line.slice(Math.min(pad, line.search(/\S|$/))))
     if (fence) {
       held.push(line)
+      continue
+    }
+    if (line.startsWith('|') && tableAt(lines, i)) {
+      let end = i + 1
+      while (end + 1 < lines.length && lines[end + 1]!.includes('|') && !/^\s*(`{3,}|~{3,})/.test(lines[end + 1]!)) end++
+      const table = lines.slice(i, end + 1).join('\n')
+      i = end
+      // A wide glyph breaks the drawn grid, so such a table stays text.
+      if (isWide(table)) chunk.push(table)
+      else {
+        flush()
+        parts.push({ table })
+      }
       continue
     }
     const rule = line.match(RULE)?.[1]
@@ -516,12 +539,12 @@ const cutSpans = (spans: Span[], width: number, max = Infinity): Span[][] => {
 
 const text = (spans: Span[]) => spans.map(s => s.text).join('')
 const plain = (s: string) => s.split('\n').map(l => text(paintLine(l, {})[0])).join('\n')
-// A failed call's error for its own row: up to 3 lines and a count of the rest; undefined keeps the native row.
+// A failed call's error, cut to its reason: up to 3 lines and a count of the rest; undefined keeps the native row.
 function failure(output: unknown): { shown: string[]; more: number } | undefined {
   const { stderr } = (output ?? {}) as { stderr?: unknown }
   const raw = typeof stderr === 'string' ? stderr : typeof output === 'string' ? output : undefined
   if (raw === undefined) return undefined
-  const all = plain(raw).replace(/<\/?tool_use_error>/g, '').replace(/^Error: /, '').trim()
+  const all = plain(raw).replace(/<\/?tool_use_error>/g, '').replace(/^Error: /, '').replace(/^\w+:\S+ hook error: /, '').trim()
   // A refusal draws as usual.
   if (!all || all.startsWith("The user doesn't want to proceed")) return undefined
   // A denial's first sentence is its reason; the rest is a note to Claude.
@@ -529,6 +552,12 @@ function failure(output: unknown): { shown: string[]; more: number } | undefined
   if (reason) {
     const rest = all.slice(reason.length).trim()
     return { shown: [reason], more: rest ? rest.split('\n').length : 0 }
+  }
+  // A text error's first sentence is its reason; the rest is a note to Claude.
+  const sentence = typeof stderr !== 'string' ? /^.*?\.(?=\s|$)/.exec(all)?.[0] : undefined
+  if (sentence) {
+    const rest = all.slice(sentence.length).trim()
+    return { shown: [sentence], more: rest ? rest.split('\n').length : 0 }
   }
   const lines = all.split('\n')
   return { shown: lines.slice(0, 3), more: Math.max(lines.length - 3, 0) }
@@ -612,6 +641,8 @@ async function shell($: EngineInterface, cmd: string, block: string) {
 // A card in `unsure` reads the transcript again this often, for up to 2 s; a preview's row never appears.
 const RESCAN_MS = 100
 const RESCANS = 20
+// A switch of transcript reaches the band 3 to 5 ms after the new view's first rows are placed (live probe, 2026-12-14).
+const SWITCH_MS = 50
 // A press shows the agent's transcript, as its row in margin's PLAN does.
 const viewAgent = async ($: EngineInterface, agentId: string) => {
   const shown = await $.ui.view({ agentId }).catch(() => undefined)
@@ -627,16 +658,20 @@ const HOT = { color: 'claude', bold: true }
 let wroteColumns = ''
 // The session's folio.hideEditDiff; read at session.start.
 let hideEditDiff = true
-// Margin's intent report: its row draws nothing, so it must not break a run of edits.
-const INTENT_TOOL = 'mcp__margin__intent'
-// Tools drawn as an empty row, by another plugin or the engine: folio never folds, counts or joins them.
-const HIDDEN_TOOLS = new Set(['mcp__primer__compact_draft', 'ListAgents'])
 // Tools whose rows fold into a run; any mcp__ tool too.
 const FOLDED = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write', 'WebFetch', 'WebSearch', 'TaskStop', 'SendMessage'])
 const isFolded = (tool: string) => FOLDED.has(tool) || (tool.startsWith('mcp__') && !HIDDEN_TOOLS.has(tool))
-// A lone call that folds as a 1-call group does; a failed or interrupted one keeps its own row.
-const isLoneFold = (tool: string, isErrored?: boolean, isInterrupted?: boolean) =>
-  isFolded(tool) && tool !== INTENT_TOOL && !isErrored && !isInterrupted
+// A lone call that folds as a 1-call group does; an interrupted one, or a failed one with no reason to show, keeps its own row.
+// A failed call that wrote files folds anyway: its writes happened.
+const isLoneFold = (tool: string, isErrored?: boolean, isInterrupted?: boolean, output?: unknown, wrote?: boolean) =>
+  isFolded(tool) && tool !== INTENT_TOOL && !isInterrupted && (!isErrored || !!wrote || (FOLDED.has(tool) && !!failure(output)))
+// A failed call outside a fold keeps the engine's call row and result row; folio only puts them on the rail.
+const isBareFail = (tool: string, isErrored?: boolean) => !!isErrored && !isFolded(tool) && !HIDDEN_TOOLS.has(tool)
+// Monitor's rows too, failed or not.
+// shortcut: other tools folio doesn't know still draw off the rail, as an empty engine row would leave a bare stub; add each one seen.
+const isEngineRow = (tool: string, isErrored?: boolean) => tool === 'Monitor' || isBareFail(tool, isErrored)
+// The engine draws no call row for input that failed its schema, only the result row.
+const isInvalidInput = (output: unknown) => typeof output === 'string' && output.startsWith('InputValidationError')
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -644,9 +679,61 @@ export const register: Register = on => {
     const { shared, hud } = (await readPalette($)).palette
     LIT = shared.lit
     FAINT = shared.faint
+    MUTED = shared.muted
     SKILL = hud.skill
-    hideEditDiff = await readHideEditDiff($, e.cwd)
+    DIVIDER = shared.tableLine
+    const read = await readFolioConfig($, e.cwd)
+    hideEditDiff = read.hide
     return next(e)
+  })
+
+  // The engine asks for the card once more while /clear still has the old session id, then keeps that answer.
+  on('classic.SessionStart', async ($, e, next) => {
+    const out = await next(e)
+    $.ui.invalidate('ui.render')
+    return out
+  })
+
+  // What the start card adds to the engine's props, read once per session id: /clear starts a new one with no session.start.
+  let started: Start = { version: '' }
+  let readFor: string | undefined
+  on('ui.render', { component: 'Welcome' }, async ($, e) => {
+    const id = await $.session.id()
+    if (readFor !== id) {
+      readFor = id
+      // Read here, not at session.start: the card can draw before that hook ends, and after /reload-plugins none runs.
+      void $.session.root().then(root => readFolioConfig($, root)).then(c => readStart($, c.hideAsk)).then(read => {
+        if (readFor !== id) return
+        started = read
+        t.event('folio.start', { version: read.version, ask: !!read.ask })
+        $.ui.invalidate('ui.render')
+      }, () => {})
+    }
+    const { Box, Text } = $.ui.resolve(e)
+    const { version, model, plan, cwd, agent, isLive } = e.props
+    // An empty folder is one the engine hides, so what was typed there stays hidden too.
+    const ask = isLive && cwd ? started.ask : undefined
+    return (
+      <Box>
+        <Box flexDirection="column" flexShrink={0} width={11}>
+          {LOGO.map(([head, body, tail]) => (
+            <Text color="claude">{head}<Text color="claude" backgroundColor="#000000">{body}</Text>{tail}</Text>
+          ))}
+        </Box>
+        <Box flexDirection="column" flexShrink={1}>
+          <Text wrap="truncate-end">
+            <Text color="claude" bold>claudzilla</Text>
+            <Text color="inactive">{`${started.version && ` ${started.version}`} · `}</Text>
+            <Text bold>Claude Code</Text>
+            <Text color="inactive">{` ${version}`}</Text>
+          </Text>
+          <Text color="inactive" wrap="truncate-end">{[model.replace(/ with (\S+) effort$/, ' $1'), plan, agent].filter(Boolean).join(' · ')}</Text>
+          {ask
+            ? <Text wrap="truncate-end"><Text color="inactive">{`last here, ${ago(Date.now() - ask.at)}: `}</Text>{`"${ask.text}"`}</Text>
+            : <Text color="inactive" wrap="truncate-end">{cwd}</Text>}
+        </Box>
+      </Box>
+    )
   })
 
   // Prompts typed over a running turn, with the main requests sent before each: the engine draws each as a prompt row
@@ -658,9 +745,12 @@ export const register: Register = on => {
   const delivered = new Map<string, { at: number; row: string }>()
   // Rows drawn as previews of a queued prompt, with the last row then: a turn aborted before any reply hands the prompt
   // to the next turn, whose chat row draws before the abort and the next step reach folio. Only the transcript holds it.
-  const unsure = new Map<string, { text: string; at: number; last: string | undefined }>()
+  // `next` is the first row drawn below it.
+  const unsure = new Map<string, { text: string; at: number; last: string | undefined; next?: string }>()
   // Cards in `unsure` that already started looking for their transcript row on a timer.
   const rescans = new Set<string>()
+  // Queued prompts whose submit hooks still run.
+  const hooking = new Set<string>()
   let running = false
   // A prompt sent while idle starts its own turn, whose first step can land before its row draws.
   let idle: string | undefined
@@ -672,7 +762,20 @@ export const register: Register = on => {
     } else idle = e.text
     t.turn()
     void t.flush(traceIo($))
-    return next(e)
+    if (!e.turnId) return next(e)
+    // The engine queues the prompt only once its submit hooks ran: until then a row with its text is a preview, or a chat
+    // row only the transcript can confirm, and a request sent meanwhile went without it, so it waits from the count then.
+    const at = steps
+    hooking.add(e.text)
+    let out: Awaited<ReturnType<typeof next>>
+    try { out = await next(e) } finally { hooking.delete(e.text) }
+    if (steps !== at && queued.get(e.text) === at) {
+      queued.set(e.text, steps)
+      for (const row of unsure.values()) if (row.text === e.text && row.at === at) row.at = steps
+      const sent = delivered.get(e.text)
+      if (sent?.at === at) sent.at = steps
+    }
+    return out
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -684,16 +787,23 @@ export const register: Register = on => {
     // A /clear or resume goes on under a new session id, which needs its own cols file.
     wroteColumns = ''
     transcriptPath = ''
-    for (const rows of [runs, done, placed, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, promptReply, scans, queued, delivered, unsure, rescans, queuedRows, displaced, rowBefore, callIds, seeking, replies, replyOf]) rows.clear()
+    for (const rows of [queued, delivered, unsure, rescans, hooking]) rows.clear()
     running = false
     idle = undefined
-    redrawAll = () => {}
-    corners.clear()
-    section = { open: false, n: 0 }
     resumed = undefined
-    lastRow = undefined
-    prevRow = undefined
+    turnAbove = undefined
+    switching.length = 0
     current = undefined
+    // A resume can keep the chat on screen with its row ids: those rows redraw only after the next prompt's card, so
+    // placed again they would take its join. The rows of another chat place themselves as they draw.
+    if (e.reason !== 'resume') {
+      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, promptReply, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, replyOf, breaks, turnLines, turnForks]) rows.clear()
+      redrawAll = () => {}
+      corners.clear()
+      section = { open: false, n: 0 }
+      lastRow = undefined
+      prevRow = undefined
+    }
     await t.flush(traceIo($))
     return next(e)
   })
@@ -701,6 +811,8 @@ export const register: Register = on => {
   // A run of edits folds into its first row, as a big diff fills the chat. Off the fullscreen layout a printed row
   // cannot change, so each edit keeps its own.
   type Run = { order: string[]; isLive: boolean; frame?: Frame }
+  // A new shell finish row as a member of its run; its id is `finish:` plus the row's request id.
+  type FinishCall = ToolGroupCall & { finished: State; durationMs?: number }
   // Every folded row's run, by tool_use_id.
   const runs = new Map<string, Run>()
   // A row's place in its section, taken when it is first placed: whether a section is open, and which one. Kept for
@@ -725,20 +837,40 @@ export const register: Register = on => {
   const displaced = new Map<string, string | undefined>()
   // shortcut: a prompt pulled back into the composer counts as sent at the next request; needs a queue-removal event to drop it.
   const waiting = (id: string) => queuedRows.has(id) && queued.get(prompts.get(id)!) === steps && delivered.get(prompts.get(id)!)?.row !== id
-  // A row the transcript holds is the chat row: it takes the join, unless a row drew below it first. Its turn may have
-  // ended by now, so `queued` no longer has its text.
+  // The lowest card in `unsure`, while no row has drawn below it.
+  const cardAbove = () => {
+    const row = [...unsure.values()].at(-1)
+    return row && row.last === lastRow ? row : undefined
+  }
+  // A row the transcript holds is the chat row: it takes the join. Its turn may have ended by now, so `queued` no longer
+  // has its text.
   const confirm = (id: string) => {
     const row = unsure.get(id)
     if (!row) return
+    const keys = [...unsure.keys()]
+    const below = keys.slice(keys.indexOf(id) + 1)
     unsure.delete(id)
     const late = lastRow !== row.last
     joinNote('sent', id, { row: id, ...(late && { late: lastRow }) })
-    if (late || delivered.get(row.text)?.at === row.at) return
+    if ((late && !row.next) || delivered.get(row.text)?.at === row.at) return
     delivered.set(row.text, { at: row.at, row: id })
     prompts.set(id, row.text)
+    // A row of the same batch, such as a finish row, can draw below the card first: that row joins it, and leaves the
+    // card it joined across this one.
+    if (late) {
+      const was = promptBefore.get(row.next!)
+      if (was && joinRow.get(was) === row.next) { joinRow.delete(was); framedAfter.delete(was) }
+      promptBefore.set(row.next!, id)
+      redrawAll()
+      return
+    }
     queuedRows.add(id)
     displaced.set(id, lastRow)
     lastRow = id
+    // Chat rows drawn below it in the same batch follow it, so the lowest one still takes the join.
+    for (const k of below) { const r = unsure.get(k)!; if (r.last === row.last) r.last = id }
+    // The chat row ends the run above it, as any row does: the calls after it are its own.
+    current = undefined
   }
   const promptBefore = new Map<string, string>()
   // Only composer prompts expand images and attachments; plugin prompts may quote them.
@@ -769,9 +901,17 @@ export const register: Register = on => {
   // The row placed before each row, and each tool row's calls: the engine draws a call's hook message rows between the two.
   const rowBefore = new Map<string, string>()
   const callIds = new Map<string, string[]>()
+  // Rows folio leaves as drawn, a command's output or another plugin's placed row: the row under one sits two blank lines down, off the rail.
+  const breaks = new Set<string>()
   // Rows whose calls' transcript read is under way.
   const seeking = new Set<string>()
   let prevRow: string | undefined
+  // The first row drawn after a reload or resume: nothing records the row above it, but the rail runs through the gap.
+  let reopenedAt: string | undefined
+  // The turn line drawn since the last placed row, and the turn lines a framed row hangs right below: their corner forks.
+  let turnAbove: string | undefined
+  const turnLines = new Set<string>()
+  const turnForks = new Set<string>()
   let redrawAll = () => {}
   const frameOf = (id: string) => frames.get(id) ?? runs.get(id)?.frame
   // Each member's latest props, by tool_use_id, and the row that draws it: the fold's calls come from here.
@@ -781,7 +921,26 @@ export const register: Register = on => {
   const done = new Map<string, { file: string; diff?: string; summary: NonNullable<ReturnType<typeof editSummary>> }>()
   const placed = new Set<string>()
   let current: Run | undefined
+  // Calls folio saw start in this process: a new finish row joins only a run holding one.
+  const seen = new Set<string>()
+  const markSeen = (id: string) => {
+    if (seen.size > 500) seen.clear()
+    seen.add(id)
+  }
+  const holdsLive = (run: Run) => run.order.some(id => seen.has(id))
   let shownView: string | undefined
+  // Rows placed in the last SWITCH_MS, by the view folio held then: a switch's band settles them as the new view's.
+  const switching: { took?: string; finish: boolean; inAgent: boolean }[] = []
+  // A row takes the turn line's mark only in the main view: an agent's view is another transcript.
+  const takeTurn = (finish: boolean, after: (ms: number, f: () => void) => void) => {
+    const inAgent = shownView !== undefined
+    const took = inAgent ? undefined : turnAbove
+    if (!inAgent) turnAbove = undefined
+    const row = { took, finish, inAgent }
+    switching.push(row)
+    after(SWITCH_MS, () => { const i = switching.indexOf(row); if (i >= 0) switching.splice(i, 1) })
+    return took
+  }
   // Running rows drawn since the last blink: one timer for all, which stops once a blink finds none.
   const blinking = new Set<string>()
   let blink: Timer | undefined
@@ -820,6 +979,8 @@ export const register: Register = on => {
   }
   // Bash writes drawn as a Ran row because folio holds no record of them, as after a reload.
   const lostWrites = new Set<string>()
+  // Failed calls whose result row drew before the call row was placed, so with no frame for its rail.
+  const unframed = new Set<string>()
   const openGroups = new Set<string>()
   // A file's name from the session root, cut to a share of the chat, so a wide terminal shows more of a path.
   const namer = (cwd: string, columns = 80) => {
@@ -847,26 +1008,35 @@ export const register: Register = on => {
     </Text>
   )
   // A folio tool row sits 2 columns in: blank with no section open, else a rail of `lines` lines beside it and on the
-  // gap line above. `margin` 0 joins the row to the one above.
-  const framed = ({ Box, Text }: Elements['terminal'], frame: Frame | undefined, columns: number, content: RenderNode, lines = 1, margin = 1, prefix: RenderNode = '│ ', id?: string) => {
-    if (!frame) return <Box flexDirection="column" marginTop={margin}>{content}</Box>
-    if (!frame.open) return <Box flexDirection="column" marginTop={margin} paddingLeft={2}>{content}</Box>
+  // gap line above. `margin` 0 joins the row to the one above; with `join` it still takes the prompt card's join.
+  const framed = ({ Box, Text }: Elements['terminal'], frame: Frame | undefined, columns: number, content: RenderNode, lines = 1, margin = 1, prefix: RenderNode = '│ ', id?: string, join = !!margin) => {
+    // Under a break row: two blank lines, as above a prompt, and no rail up into them.
+    const parted = !!margin && !!id && breaks.has(rowBefore.get(id) ?? '')
+    if (!frame) return <Box flexDirection="column" marginTop={parted ? 2 : margin}>{content}</Box>
+    if (!frame.open) return <Box flexDirection="column" marginTop={parted ? 2 : margin} paddingLeft={2}>{content}</Box>
     const prompt = id && promptBefore.get(id)
     if (prompt && !framedAfter.has(prompt)) { framedAfter.add(prompt); redrawAll() }
     // The first row after an image or mention prompt reaches up over the engine's rows, each drawn at column 0-1.
     if (prompt && !joinRow.has(prompt)) joinRow.set(prompt, id)
-    const joins = prompt && margin && joinRow.get(prompt) === id
+    const joins = prompt && join && joinRow.get(prompt) === id
     const imgs = joins ? promptHeight(prompt, columns) : 0
     if (prompt) joinNote(joins ? 'join' : 'miss', prompt, joins ? { row: id, imgs } : { row: id, joinRow: joinRow.get(prompt), margin })
     return (
-      <Box flexDirection="column" marginTop={imgs ? -imgs : undefined}>
-        {!!margin && Array.from({ length: imgs + 1 }, () => <Text color="promptBorder">│</Text>)}
+      <Box flexDirection="column" marginTop={imgs ? -imgs : parted ? 2 : undefined}>
+        {!parted && Array.from({ length: imgs + margin }, () => <Text color="promptBorder">│</Text>)}
         <Box>
           <Box width={2}>{typeof prefix === 'string' ? <Text color="promptBorder">{[prefix, ...Array(lines - 1).fill('│ ')].join('\n')}</Text> : prefix}</Box>
           <Box flexDirection="column" flexGrow={1}>{content}</Box>
         </Box>
       </Box>
     )
+  }
+  // The engine's own row, the blank row it draws on top included, beside a rail as tall as its text wraps.
+  // shortcut: the rail ends at 50 rows; raise it once a longer row shows up.
+  const onRail = (elements: Elements['terminal'], id: string, columns: number, native: RenderNode, join = true) => {
+    const { Box, Text } = elements
+    const tall = <Box position="absolute" top={0} bottom={0} width={1} overflow="hidden"><Text color="promptBorder">{Array(50).fill('│').join('\n')}</Text></Box>
+    return framed(elements, frameOf(id), columns, native, 1, 0, tall, id, join)
   }
   // Agent rows drawn as their section's last row, which turns into a fork once another folio row joins it.
   const corners = new Set<string>()
@@ -986,6 +1156,7 @@ export const register: Register = on => {
       // Oldest out, so a long-running background command keeps its line.
       if (shells.size > 5000) shells.delete(shells.keys().next().value!)
       shells.set(e.tool_use_id, e.command.split('\n')[0]!)
+      markSeen(e.tool_use_id)
     }
     if (!hideEditDiff) return next(e)
     const home = /^\s*cd\s+~/.test(e.command) ? await $.env.get('HOME').catch(() => undefined) : undefined
@@ -1050,6 +1221,14 @@ export const register: Register = on => {
     return ran
   })
 
+  // The other folded tools, for the seen-live signal; an mcp__ name has no matcher, so place() marks those when drawn live.
+  for (const tool of ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'WebFetch', 'WebSearch', 'TaskStop', 'SendMessage']) {
+    on('tool.call', { tool }, ($, e, next) => {
+      if (e.tool_use_id) markSeen(e.tool_use_id)
+      return next(e)
+    })
+  }
+
   // Takes the engine's bashEditDiff when folio recorded no file, as after a reload or a script's write beside a parsed
   // target that did not change. A record with files wins: the engine may name a file by another path, as through a
   // symlink. A command the parse sees no write in, or whose record missed its writes, is a script.
@@ -1076,16 +1255,13 @@ export const register: Register = on => {
   }
   const kindOf = (tool: string) => GROUP_KINDS[tool] ?? (tool.startsWith('mcp__') ? ['Called', 'Calling', 'tool'] as const : [tool, tool, ''] as const)
   const isGoing = (c: ToolGroupCall) => c.isRunning && !c.isInterrupted && !c.isErrored
-  const isEditCall = (c: ToolGroupCall) => c.tool in EDIT
-  // The run a row sits in, cut at each errored Edit or Write; undefined for a cut row. Its owner draws the fold.
+  // The run a row sits in, cut at each refused Edit or Write, whose native row keeps the user's own words; undefined for a cut row. Its owner draws the fold.
   const segmentOf = (id: string) => {
-    const order = runs.get(id)?.order
-    if (!order) return undefined
     let ids: string[] = []
-    for (const x of order) {
+    for (const x of runs.get(id)?.order ?? []) {
       const call = members.get(x)?.call
       if (!call) continue
-      if (call.isErrored && isEditCall(call)) {
+      if (call.isErrored && call.tool in EDIT && !failure(call.output)) {
         if (ids.includes(id)) break
         ids = []
       } else ids.push(x)
@@ -1114,10 +1290,16 @@ export const register: Register = on => {
       runs.set(c.tool_use_id!, run)
     })
   }
+  // The group hook below drops what the shared row hook draws inside it, so a group's rail over stop hook rows goes on here, outside both.
+  on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
+    const row = await next(e)
+    const { lines, stop } = hookRowsAbove(e, (f, offset, length) => $.fs.read(f, { offset, length }) as Promise<string>, () => $.ui.invalidate('ui.render'), (ms, f) => void $.clock.after(ms, f))
+    return lines ? reachOver($.ui.resolve(e), row, lines, stop) : row
+  })
   // A group folds into a row of its own, like a run of edits; a click opens a tree of its calls.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     await reopen(e, () => $.session.messages({ last: 1 }))
-    place(() => $.ui.invalidate('ui.render'), e)
+    place(() => $.ui.invalidate('ui.render'), (ms, f) => void $.clock.after(ms, f), e)
     const native = await next(e)
     const { calls, isActive, isExpanded } = e.props
     // Off the fullscreen layout a printed row cannot change: a live header would stay Running.
@@ -1125,10 +1307,11 @@ export const register: Register = on => {
     const elements = $.ui.resolve(e)
     const columns = e.viewport.columns ?? 80
     // A group drawn before its first call holds only thinking: its native line sits on the rail and joins the card.
-    if (!calls.length) return framed(elements, frameOf(e.requestId), columns, native, 1, 1, undefined, e.requestId)
+    // The engine draws a blank row above the line's text, so the rail runs 2 rows.
+    if (!calls.length) return framed(elements, frameOf(e.requestId), columns, native, 2, 1, undefined, e.requestId)
     if (!('Client' in elements)) return native
     const root = await $.session.root().catch(() => '')
-    const known = calls.filter(c => c.tool_use_id && !HIDDEN_TOOLS.has(c.tool))
+    const known = shownCalls(calls).filter(c => c.tool_use_id)
     // After a reload folio holds no record: the engine's diff gives the counts.
     for (const c of known) {
       if (c.tool === 'Bash' && !c.isRunning && !c.isInterrupted) adopt(c.tool_use_id!, c.output, String((c.input as { command?: unknown } | undefined)?.command ?? ''))
@@ -1145,9 +1328,6 @@ export const register: Register = on => {
       const seg = segmentOf(known[0]!.tool_use_id!)
       if (seg) {
         if (seg.owner !== known[0]!.tool_use_id) return <elements.Box />
-        const lone = shownCalls(seg.calls)
-        const one = lone.length === 1 && !lone[0]!.isRunning ? lone[0]! : undefined
-        if (one && failedOf(one.tool_use_id!, one.tool, one.output, one.isErrored, one.isInterrupted)) return failedRow(elements, e.requestId, one, columns, root)
         const isLive = isActive || seg.calls.some(isGoing)
         if (isLive) {
           blinking.add(e.requestId)
@@ -1156,9 +1336,6 @@ export const register: Register = on => {
         return foldCalls(elements, e.requestId, columns, root, seg.calls, isLive) ?? native
       }
     }
-    const shown = shownCalls(calls)
-    const one = shown.length === 1 && !shown[0]!.isRunning ? shown[0]! : undefined
-    if (one && failedOf(one.tool_use_id!, one.tool, one.output, one.isErrored, one.isInterrupted)) return failedRow(elements, e.requestId, one, columns, root)
     const isLive = isActive || calls.some(isGoing)
     if (isLive) {
       blinking.add(e.requestId)
@@ -1169,51 +1346,60 @@ export const register: Register = on => {
 
   // Calls as one row whose press opens a tree of them. `title` stands in for the per-kind counts; `state` for the calls' worst.
   const foldCalls = (elements: Elements['terminal'], requestId: string, columns: number, root: string,
-    all: readonly ToolGroupCall[], isLive: boolean, title?: Piece[], legacy = false, state?: State) => {
+    all: readonly ToolGroupCall[], isLive: boolean, title?: Piece[], state?: State) => {
     // Margin's intent call draws nothing, so it counts for nothing; after a reload the engine groups it with the next call.
     const calls = shownCalls(all)
     const { Box, Text } = elements
     const Client = 'Client' in elements ? elements.Client : undefined
     if (!Client) return undefined
     const name = namer(root, columns)
-    const changed = calls.flatMap(c => (c.tool_use_id && !c.isErrored && (bashEdits.get(c.tool_use_id) ?? editOf.get(c.tool_use_id) ?? [])) || [])
+    const changed = calls.flatMap(c => (c.tool_use_id && (bashEdits.get(c.tool_use_id) ?? editOf.get(c.tool_use_id) ?? [])) || [])
     const add = changed.reduce((sum, c) => sum + c.add, 0)
     const del = changed.reduce((sum, c) => sum + c.del, 0)
     const isOpen = openGroups.has(requestId)
     const kinds = new Map<string, { live: string; noun: string; n: number; going: boolean }>()
     const going = (c: ToolGroupCall) => c.isRunning && !c.isInterrupted && !c.isErrored
     for (const c of calls) {
-      const [done, live, noun] = kindOf(c.tool)
+      const [done, live, noun] = (c as Partial<FinishCall>).finished ? ['Finished', 'Finished', ''] as const : kindOf(c.tool)
       const kind = kinds.get(`${done}/${noun}`) ?? kinds.set(`${done}/${noun}`, { live, noun, n: 0, going: false }).get(`${done}/${noun}`)!
       kind.n++
       kind.going ||= going(c)
       // A Bash call's written files count beside its command.
-      if (c.tool === 'Bash' && c.tool_use_id && !c.isErrored && bashEdits.get(c.tool_use_id)?.length && !kinds.has('Edited/file')) kinds.set('Edited/file', { live: 'Editing', noun: 'file', n: 0, going: false })
+      if (c.tool === 'Bash' && c.tool_use_id && bashEdits.get(c.tool_use_id)?.length && !kinds.has('Edited/file')) kinds.set('Edited/file', { live: 'Editing', noun: 'file', n: 0, going: false })
     }
     // Edited counts files: one file edited twice, or by Edit and a command, is one.
     const edited = kinds.get('Edited/file')
     if (edited) edited.n = new Set(calls.flatMap(c => c.tool === 'Edit' ? [String((c.input as { file_path?: unknown } | undefined)?.file_path)]
-      : c.tool === 'Bash' && c.tool_use_id && !c.isErrored ? (bashEdits.get(c.tool_use_id) ?? []).map(f => f.file) : [])).size
+      : c.tool === 'Bash' && c.tool_use_id ? (bashEdits.get(c.tool_use_id) ?? []).map(f => f.file) : [])).size
     const failed = calls.filter(c => c.isErrored).length
+    const stopped = calls.filter(c => (c as Partial<FinishCall>).finished === 'stopped').length
     const interrupted = calls.some(c => c.isInterrupted)
     const parts = [...kinds].flatMap(([key, { live, noun, n, going }], i): Piece[] => [...(i ? [{ text: ' · ' }] : []),
-      { text: legacy ? (isLive ? live : key.split('/')[0]!) : going ? live : key.split('/')[0]!, bold: true }, { text: ' (', color: 'promptBorder' }, { text: String(n), color: 'claude' },
+      { text: going ? live : key.split('/')[0]!, bold: true }, { text: ' (', color: 'promptBorder' }, { text: String(n), color: 'claude' },
       ...(noun ? [{ text: ` ${noun}${n === 1 ? '' : 's'}` }] : []), { text: ')', color: 'promptBorder' }])
-    const worst = state ?? (calls.some(going) ? 'running' : failed ? 'failed' : interrupted ? 'interrupted' : 'done')
-    const tail: Piece[] = legacy ? [] : failed ? [{ text: ' · ' }, { text: `${failed} failed`, color: 'error' }] : interrupted ? [{ text: ' · ' }, { text: 'interrupted', color: 'inactive' }] : []
-    const [mark, color] = legacy ? isLive ? [isLit ? '●' : ' ', 'inactive'] : [isOpen ? '○' : '●', 'success']
-      : [isLive && !isLit ? ' ' : isOpen ? '◻' : '◼', stateColour(worst)]
+    const worst = state ?? (calls.some(going) ? 'running' : failed ? 'failed' : stopped ? 'stopped' : interrupted ? 'interrupted' : 'done')
+    const tail: Piece[] = [...(failed ? [{ text: ' · ' }, { text: `${failed} failed`, color: 'error' }] : []), ...(stopped ? [{ text: ' · ' }, { text: `${stopped} stopped`, color: 'inactive' }] : []),
+      ...(interrupted && !failed && !stopped ? [{ text: ' · ' }, { text: 'interrupted', color: 'inactive' }] : [])]
+    const [mark, color] = [isLive && !isLit ? ' ' : isOpen ? '◻' : '◼', stateColour(worst)]
     const header: Piece[] = [{ text: mark, color }, { text: ' ' }, ...(title ?? [...parts, ...tail])]
     const counts = add + del ? countPieces(add, del) : []
     const TREE_INDENT = 4
     type Row = { pieces: Piece[]; out?: 'first' | 'more' }
     const rows = isOpen ? calls.flatMap((c): Row[] => {
-      const edits = (c.tool_use_id && !c.isErrored && (bashEdits.get(c.tool_use_id) ?? editOf.get(c.tool_use_id))) || []
+      const edits = (c.tool_use_id && (bashEdits.get(c.tool_use_id) ?? editOf.get(c.tool_use_id))) || []
+      // A failed call's reason follows its row: up to three lines, then a count of the rest.
+      const err = (): Row[] => {
+        const fail = c.isErrored ? failure(c.output) : undefined
+        if (!fail) return []
+        const shown: Piece[][] = fail.shown.map(l => [{ text: l, color: 'error' }])
+        if (fail.more) shown.push([{ text: `… +${fail.more} lines`, color: 'error' }])
+        return shown.map((pieces): Row => ({ pieces, out: 'more' }))
+      }
       if (edits.length) {
         const files = edits.map((f, i): Row => ({ pieces: [{ text: f.isNew ? 'Created' : EDIT.Edit!, bold: true },
           { text: ' (', color: 'promptBorder' }, ...namePieces(name(f.file)), { text: ')', color: 'promptBorder' }, ...countPieces(f.add, f.del, f.isNew)] }))
         // A script's output follows its file rows: three lines, then a count of the rest.
-        if (!scripts.has(c.tool_use_id!)) return files
+        if (!scripts.has(c.tool_use_id!)) return [...files, ...err()]
         const { stdout, stderr } = (c.output ?? {}) as { stdout?: unknown; stderr?: unknown }
         const lines = ([[stdout, undefined], [stderr, 'error']] as const).flatMap(([s, color]) => typeof s === 'string' ? plain(s).split('\n').map(l => ({ text: l, color })) : [])
         while (lines.length && !lines.at(-1)!.text) lines.pop()
@@ -1221,22 +1407,13 @@ export const register: Register = on => {
         if (lines.length > 3) shown.push([{ text: `… +${lines.length - 3} lines` }])
         return [...files, ...shown.map((pieces, i): Row => ({ pieces, out: i ? 'more' : 'first' }))]
       }
-      const tail: Piece[] = c.isErrored ? [{ text: '  ' }, { text: 'failed', color: 'error' }] : c.isInterrupted ? [{ text: '  ' }, { text: 'interrupted', color: 'inactive' }] : []
+      const fin = c as Partial<FinishCall>
+      const tail: Piece[] = fin.finished ? [{ text: '  ' }, { text: fin.durationMs === undefined ? fin.finished : `${fin.finished} · ${durationText(fin.durationMs)}`, color: stateColour(fin.finished) }]
+        : c.isErrored ? [{ text: '  ' }, { text: 'failed', color: 'error' }] : c.isInterrupted ? [{ text: '  ' }, { text: 'interrupted', color: 'inactive' }] : []
       const room = (frameOf(requestId) ? columns - 2 : columns) - TREE_INDENT - tail.reduce((sum, p) => sum + p.text.length, 0)
-      // A failed call's stderr follows its row: three lines, then a count of the rest.
-      const err = (): Row[] => {
-        const { stderr } = (c.output ?? {}) as { stderr?: unknown }
-        const text = typeof stderr === 'string' ? stderr : typeof c.output === 'string' ? c.output : undefined
-        if (!c.isErrored || text === undefined) return []
-        const lines = plain(text).split('\n')
-        while (lines.length && !lines.at(-1)) lines.pop()
-        const shown: Piece[][] = lines.slice(0, 3).map(l => [{ text: l, color: 'error' }])
-        if (lines.length > 3) shown.push([{ text: `… +${lines.length - 3} lines`, color: 'error' }])
-        return shown.map((pieces): Row => ({ pieces, out: 'more' }))
-      }
       // The call's main argument: its path, pattern, command or address.
       const args = (c.input ?? {}) as Record<string, unknown>
-      if (c.tool === 'Bash') return [{ pieces: [{ text: clip(String(args.command ?? '').split('\n')[0]!, room) }, ...tail] }, ...err()]
+      if (c.tool === 'Bash') return [{ pieces: [{ text: clip(String(args.command ?? '').split('\n')[0]!, room) }, ...tail] }, ...(fin.finished ? [] : err())]
       // The stop's input holds only the task id; its output names the command.
       if (c.tool === 'TaskStop') return [{ pieces: [{ text: clip(String((c.output as { command?: unknown } | undefined)?.command || args.task_id || '').split('\n')[0]!, room) }, ...tail] }, ...err()]
       if (c.tool === 'SendMessage') {
@@ -1263,9 +1440,28 @@ export const register: Register = on => {
   }
 
   // A run lies in one transcript: an agent's rows must not take in the main chat's.
-  on('ui.render', { component: 'AbovePrompt' }, async (_$, e, next) => {
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const view = e.props.view.agentId
-    if (view !== shownView) current = undefined
+    if (view !== shownView) {
+      current = undefined
+      // The rows placed just before the switch drew in the new view: what they did to the old view's turn line is undone.
+      const moved = switching.filter(r => r.inAgent === (view === undefined))
+      switching.length = 0
+      const taker = moved.find(r => r.took)
+      const took = taker?.took
+      if (view !== undefined && took) {
+        turnAbove = took
+        // A turn line arms once, so a fork on it came from this row.
+        if (taker.finish && turnForks.delete(took)) $.ui.invalidate('ui.render')
+      } else if (view === undefined && moved.length && turnAbove) {
+        if (moved[0].finish) {
+          if (turnForks.size > 500) turnForks.clear()
+          turnForks.add(turnAbove)
+          $.ui.invalidate('ui.render')
+        }
+        turnAbove = undefined
+      }
+    }
     shownView = view
 
     return next(e)
@@ -1275,12 +1471,15 @@ export const register: Register = on => {
   const memberIds = (e: any): string[] | undefined => {
     if (e.component === 'ToolUse') return isFolded(e.props.tool) ? [e.requestId] : undefined
     if (e.component !== 'ToolGroup') return undefined
-    const calls: ToolGroupCall[] = e.props.calls.filter((c: ToolGroupCall) => !HIDDEN_TOOLS.has(c.tool))
+    // Margin's intent call joins a group only before margin loads: as its first call it would own the run, and the row
+    // the engine regroups without it would then draw nothing.
+    const calls: ToolGroupCall[] = shownCalls(e.props.calls)
     return calls.length && calls.every(c => c.tool_use_id && isFolded(c.tool)) ? calls.map(c => c.tool_use_id!) : undefined
   }
+  const isNotice = (e: any): boolean => e.component === 'UserMessage' && hideEditDiff && e.surface === 'terminal' && !e.props.isExpanded && e.props.origin?.kind === 'task-notification'
   // The agent or Bash finish row folio draws for a task notification; undefined for any other message.
   const finishOf = (e: any) => {
-    if (e.component !== 'UserMessage' || !hideEditDiff || e.surface !== 'terminal' || e.props.isExpanded || e.props.origin?.kind !== 'task-notification') return undefined
+    if (!isNotice(e)) return undefined
     const { task } = e.props
     // The engine sends the call id with an agent's first notification only; later ones carry its agent id.
     const id: string | undefined = task?.toolUseId ?? (task?.id ? spawned.get(task.id) : undefined)
@@ -1292,12 +1491,16 @@ export const register: Register = on => {
     const agentId: string | undefined = agent && !task.type ? (task.id ?? [...spawned].find(([, call]) => call === id)?.[0]) : undefined
     return arg && ended ? { agent, arg, ended, skill, agentId } : undefined
   }
+  const isShellFinish = (e: any) => {
+    const fin = finishOf(e)
+    return !!fin && !fin.agent && fin.skill === undefined && !!e.viewport?.isFullscreen
+  }
   // Rows join a run in draw order; any other row ends it. A group may be placed by its own hook first.
   // A row joining the section turns the last row's corner into a fork, which redraws it.
   const forkLast = (redraw: () => void, last = lastRow) => {
     if (last && corners.has(last) && frameOf(last)?.n === section.n) redraw()
   }
-  const place = (redraw: () => void, e: any) => {
+  const place = (redraw: () => void, after: (ms: number, f: () => void) => void, e: any, fresh = false) => {
     const isHidden = (e.component === 'ToolUse' && (e.props.tool === INTENT_TOOL || HIDDEN_TOOLS.has(e.props.tool)))
       || (e.component === 'ToolGroup' && e.props.calls.length > 0 && e.props.calls.every((c: ToolGroupCall) => c.tool === INTENT_TOOL || HIDDEN_TOOLS.has(c.tool)))
     // The engine's stand-in row is swapped for the real one, which places itself: after a reload it can draw between two rows.
@@ -1308,6 +1511,7 @@ export const register: Register = on => {
       return
     }
     placed.add(e.requestId)
+    const turn = takeTurn(isNotice(e), after)
     if (e.component === 'AssistantMessage') {
       if (replies.size > 500) replies.clear()
       replies.add(e.requestId)
@@ -1316,6 +1520,8 @@ export const register: Register = on => {
     // A message whose text came after rows drawn below it sits above them: it is no row's neighbour.
     if (!(e.component === 'AssistantMessage' && late.get(e.requestId)?.rows.length)) {
       if (prevRow) rowBefore.set(e.requestId, prevRow)
+      // Only reopen() leaves a section open with no prompt or reply counted in it.
+      else if (section.open && !section.n) reopenedAt = e.requestId
       prevRow = e.requestId
     } else if (late.get(e.requestId)?.prev) {
       // It still sits below the row drawn before its first, empty draw: the rail's gap row reads that row.
@@ -1340,10 +1546,13 @@ export const register: Register = on => {
       if (e.viewport?.isFullscreen) frames.set(e.requestId, old)
       for (const [n, id] of tails) if (frameOf(id) === old) tails.set(n, e.requestId)
       if (lastRow && frameOf(lastRow) === old) lastRow = e.requestId
-      const first = e.props.calls.find((c: ToolGroupCall) => c.tool_use_id && !HIDDEN_TOOLS.has(c.tool))?.tool_use_id
+      const first = shownCalls(e.props.calls).find(c => c.tool_use_id)?.tool_use_id
       const owner = first && segmentOf(first)?.owner
+      // A row under a break row hands that neighbour on: the group drawn in its place sits two blank lines down too.
+      const under = first && [...rowBefore].find(([id, before]) => breaks.has(before) && callIds.get(id)?.includes(first))?.[1]
+      if (under) rowBefore.set(e.requestId, under)
       // Only the row this group grew from hands its join over: another row in the run keeps it, even while this group's
-      // live row has not recorded its calls yet or a failed edit cuts the run.
+      // live row has not recorded its calls yet or a refused edit cuts the run.
       const grewFrom = (id: string) => !first || (callIds.get(id)?.includes(first) ?? true)
       for (const [id, prompt] of [...promptBefore]) {
         if (frameOf(id) !== old) continue
@@ -1363,8 +1572,9 @@ export const register: Register = on => {
     const queuedAt = origin?.kind === 'composer' && e.props.text !== idle ? queued.get(e.props.text) : undefined
     if (queuedAt !== undefined) {
       // shortcut: of two prompts with one text delivered in one batch, only the first row is a card; needs the engine's queue id.
-      if (queuedAt === steps || delivered.get(e.props.text)?.at === queuedAt) {
-        if (queuedAt === steps && delivered.get(e.props.text)?.at !== queuedAt) unsure.set(e.requestId, { text: e.props.text, at: queuedAt, last: lastRow })
+      const waits = queuedAt === steps || hooking.has(e.props.text)
+      if (waits || delivered.get(e.props.text)?.at === queuedAt) {
+        if (waits && delivered.get(e.props.text)?.at !== queuedAt) unsure.set(e.requestId, { text: e.props.text, at: queuedAt, last: lastRow })
         return
       }
       delivered.set(e.props.text, { at: queuedAt, row: e.requestId })
@@ -1401,6 +1611,23 @@ export const register: Register = on => {
       if (!early) late.clear()
       else for (const id of late.keys()) { late.delete(id); if (id === e.requestId) break }
     }
+    // Rows drawn under a message before its text came leave the run above it, and the next row still joins them. A run
+    // holds its calls in draw order, so it splits at the first of them: that takes in calls a re-keyed group gained there.
+    // The split-off run gets its own frame, so the section move below leaves the rows above in theirs.
+    const below = new Set(early?.rows.flatMap(id => callIds.get(id) ?? []))
+    const first = [...below].find(id => runs.has(id))
+    const upper = first ? runs.get(first)! : undefined
+    const at = upper ? upper.order.findIndex(id => below.has(id)) : -1
+    if (upper && at > 0) {
+      const own: Run = { order: upper.order.slice(at), isLive: upper.isLive, ...(upper.frame && { frame: { ...upper.frame } }) }
+      upper.order = upper.order.slice(0, at)
+      for (const id of own.order) runs.set(id, own)
+      // A group that joined the run has no frame of its own: as the new owner it draws the rail from this one.
+      const owner = members.get(own.order[0]!)?.requestId
+      if (own.frame && owner) frames.set(owner, own.frame)
+      if (current === upper) current = own
+      redraw()
+    }
     const n = section.n - 1
     if (early?.n === n) {
       let moved = 0
@@ -1418,25 +1645,47 @@ export const register: Register = on => {
       }
     }
     const frame = e.viewport?.isFullscreen ? { ...section } : undefined
-    // A tool row, or a finish row folio draws, takes its frame here.
+    // A tool row, or a notification, takes its frame here.
     const take = () => {
       let card = lastRow
       while (card && waiting(card)) card = displaced.get(card)
       if (card && prompts.has(card)) { promptBefore.set(e.requestId, card); joinNote('take', card, { row: e.requestId, frame: !!frame?.open, ...(card !== lastRow && { past: lastRow }) }) }
       forkLast(redraw, card)
+      // Only a notification lands below a turn line: any other row placed now is an old one, first drawn on a scroll up.
+      // shortcut: an old notification first drawn that way forks it too; needs an engine signal for an old row.
+      if (turn && frame?.open && isNotice(e) && !turnForks.has(turn)) {
+        if (turnForks.size > 500) turnForks.clear()
+        turnForks.add(turn)
+        redraw()
+      }
       if (frame) frames.set(e.requestId, frame)
+      const above = cardAbove()
+      if (above) above.next = e.requestId
       lastRow = e.requestId
       tails.set(section.n, e.requestId)
       for (const { rows } of late.values()) rows.push(e.requestId)
     }
-    if (!ids) {
-      current = undefined
-      if (e.component === 'ToolUse' || e.component === 'ToolGroup' || finishOf(e)) take()
+    // A new finish row is a member under an id of folio's own; it joins the current run whatever its live state, if that run holds a call seen live.
+    const finishId = fresh ? `finish:${e.requestId}` : undefined
+    if (!ids && !finishId) {
+      if (!early?.rows.length) current = undefined
+      if (e.component === 'ToolUse' || e.component === 'ToolGroup' || isNotice(e)) take()
       return
     }
+    if (finishId) {
+      const { ended, arg } = finishOf(e)!
+      if (members.size > 500) members.clear()
+      const call: FinishCall = { tool_use_id: finishId, tool: 'Bash', input: { command: arg }, isRunning: false, isErrored: ended === 'failed', isInterrupted: false, finished: ended, durationMs: e.props.task.durationMs }
+      members.set(finishId, { requestId: e.requestId, call })
+      callIds.set(e.requestId, [finishId])
+    }
     // A row first drawn with its output is an old one, scrolled to: a live row must not land in its run, off screen.
-    const isLive = e.component === 'ToolUse' ? e.props.output === undefined : !!e.props.isActive || e.props.calls.some(isGoing)
-    const joined = e.viewport?.isFullscreen && current?.isLive === isLive && current
+    const isLive = finishId ? true : e.component === 'ToolUse' ? e.props.output === undefined : !!e.props.isActive || e.props.calls.some(isGoing)
+    if (!finishId) {
+      if (e.component === 'ToolUse') { if (isLive && e.props.tool.startsWith('mcp__')) markSeen(e.requestId) }
+      else for (const c of e.props.calls) if (isGoing(c) && c.tool.startsWith('mcp__') && c.tool_use_id) markSeen(c.tool_use_id)
+    }
+    const joined = e.viewport?.isFullscreen && (finishId ? !!current && holdsLive(current) && !cardAbove() : current?.isLive === isLive) && current
     const run: Run = joined || { order: [], isLive, frame }
     // A row joining a run is the run's owner's to draw: it takes no frame of its own.
     if (!joined) take()
@@ -1447,11 +1696,13 @@ export const register: Register = on => {
       for (const { rows } of late.values()) rows.push(e.requestId)
     }
     // An id a ToolUse row already placed stays in its first run.
-    for (const id of ids.filter(id => !runs.has(id))) {
+    for (const id of (finishId ? [finishId] : ids!).filter(id => !runs.has(id))) {
       run.order.push(id)
       runs.set(id, run)
     }
     current = run
+    // The run's owner draws the finish row's part of the fold.
+    if (finishId && joined) redraw()
   }
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const p = e.props
@@ -1495,21 +1746,38 @@ export const register: Register = on => {
   })
   // Lines of the engine's `⎿` hook message rows, which it draws after a whole block of tool rows: the first other row
   // after the block paints the rail over them, for every call in the block, when the rail runs beside it.
-  const hookRowsAbove = (e: any, read: ReadText, redraw: () => void) => {
-    if (e.component === 'ToolUse' || e.component === 'ToolGroup' || e.surface !== 'terminal' || !e.viewport?.isFullscreen) return 0
+  const hookRowsAbove = (e: any, read: ReadText, redraw: () => void, after: (ms: number, f: () => void) => void): { lines: number; stop?: boolean } => {
+    if (e.surface !== 'terminal' || !e.viewport?.isFullscreen || (runs.has(`finish:${e.requestId}`) && segmentOf(`finish:${e.requestId}`)?.owner !== `finish:${e.requestId}`)) return { lines: 0 }
     const prev = rowBefore.get(e.requestId)
-    if (!prev || !callIds.has(prev)) return 0
+    if (e.component === 'ToolUse' || e.component === 'ToolGroup') {
+      // A tool row's stop rows are found by its first call; a re-keyed row sits below its old row, so look past rows holding its calls.
+      const ids: string[] = e.component === 'ToolUse' ? [e.requestId] : e.props.calls.map((c: ToolGroupCall) => c.tool_use_id).filter(Boolean)
+      let above = prev
+      for (let i = 0; above && callIds.get(above)?.some(id => ids.includes(id)) && i < 100; i++) above = rowBefore.get(above)
+      if (ids[0] && above && replies.has(above)) return stopRowsAbove(e, above, ids[0], read, redraw, after)
+      // Inside a block only the rows drawn under a call's own row, not its hook rows, sit between two tool rows.
+      return above && callIds.has(above) ? callRowsAbove(e, above, [], read, redraw) : { lines: 0 }
+    }
+    if (prev && replies.has(prev) && e.component === 'AssistantMessage' && e.props.isFirstOfReply) return stopRowsAbove(e, prev, e.requestId.slice(0, ID_PREFIX), read, redraw, after)
+    if (!prev || !callIds.has(prev)) return { lines: 0 }
     // A re-keyed group follows its old row in the block: a Set counts their shared calls once.
     const block = new Set<string>()
     for (let row: string | undefined = prev, i = 0; row && callIds.has(row) && i < 100; row = rowBefore.get(row), i++)
       for (const id of callIds.get(row)!) block.add(id)
-    const ids = [...block]
+    return callRowsAbove(e, prev, [...block], read, redraw)
+  }
+  // Lines of the hook rows after `block` and of the rows drawn under `prev`'s own calls, such as a CLAUDE.md a Read loaded.
+  const callRowsAbove = (e: any, prev: string, block: string[], read: ReadText, redraw: () => void) => {
+    const own = callIds.get(prev) ?? []
+    // A finish row's id never gets a result, so reading for it would go on at every draw.
+    const ids = [...new Set([...block, ...own])].filter(id => !id.startsWith('finish:'))
     const skip = !ids.length ? 'empty' : !frameOf(prev)?.open ? 'closed' : !transcriptPath ? 'path' : ''
-    if (skip) { hookNote({ row: e.requestId, prev, skip }); return 0 }
+    if (skip) { hookNote({ row: e.requestId, prev, skip }); return { lines: 0 } }
     let scan = scans.get(transcriptPath)
     if (!scan) scans.set(transcriptPath, scan = newScan())
     const s = scan
-    const lines = () => ids.reduce((n, id) => n + rowLines(s.calls.get(id), e.viewport?.columns ?? 80), 0)
+    const columns = e.viewport?.columns ?? 80
+    const lines = () => block.reduce((n, id) => n + rowLines(s.calls.get(id), columns), 0) + own.reduce((n, id) => n + rowLines(s.drawn.get(id), columns), 0)
     if (!ids.every(id => s.results.has(id)) && !seeking.has(prev)) {
       if (seeking.size > 500) seeking.clear()
       seeking.add(prev)
@@ -1521,8 +1789,36 @@ export const register: Register = on => {
       })
     }
     hookNote({ row: e.requestId, prev, calls: ids.length, read: ids.every(id => s.results.has(id)), lines: lines() })
-    return lines()
+    return { lines: lines() }
   }
+  // The engine draws `∷ Ran N stop hooks` and a `⎿` row per hook context after a reply: the next reply or tool row paints the rail beside the `⎿` rows.
+  const stopRowsAbove = (e: any, prev: string, key: string, read: ReadText, redraw: () => void, after: (ms: number, f: () => void) => void) => {
+    if (!transcriptPath) return { lines: 0 }
+    let scan = scans.get(transcriptPath)
+    if (!scan) scans.set(transcriptPath, scan = newScan())
+    const s = scan
+    const path = transcriptPath
+    const lines = () => rowLines(s.stops.get(key), e.viewport?.columns ?? 80)
+    if (!s.stops.has(key) && !seeking.has(key)) {
+      if (seeking.size > 500) seeking.clear()
+      seeking.add(key)
+      const was = lines()
+      // Only a changed count redraws: a reply with no stop rows would read and redraw for ever.
+      const look = (tries: number) => void stopsSeen(read, path, s, key).then(() => {
+        if (lines() !== was) redraw()
+        // The engine writes the reply's row a moment after its last draw, and no redraw may follow: read again while a summary waits for it.
+        if (!s.stops.has(key) && s.stopChain.texts.length && tries > 0) after(RESCAN_MS, () => look(tries - 1))
+        else seeking.delete(key)
+      })
+      if (rescans.size > 500) rescans.clear()
+      look(rescans.has(key) ? 0 : (rescans.add(key), RESCANS))
+    }
+    if (s.stops.has(key)) hookNote({ row: e.requestId, prev, stop: true, lines: lines() })
+    return { lines: lines(), stop: true }
+  }
+  // A bare Box leaves the engine's ∷ row intact: a Text would blank its cell.
+  const reachOver = ({ Box, Text }: Elements['terminal'], row: RenderNode, above: number, stop?: boolean) =>
+    <Box flexDirection="column" marginTop={-above}>{Array.from({ length: above }, (_, i) => stop && !i ? <Box height={1} /> : <Text color="promptBorder">│</Text>)}{row}</Box>
   // Which row paints the rail over the hook rows above it, so a bare one can be traced back.
   const hookNote = (data: Record<string, unknown>) => {
     const key = `hook:${JSON.stringify(data)}`
@@ -1531,6 +1827,118 @@ export const register: Register = on => {
     joinTraced.add(key)
     t.event('folio.hookrows', data)
   }
+  // The turn's closing line becomes the reply rail's corner; its ctrl+o and windowed forms stay the engine's.
+  on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
+    // The same wait as folio's own rows, so after a reload the rows above it are placed in the same burst.
+    await reopen(e, () => $.session.messages({ last: 1 }))
+    // Taken on the first draw in any form: a waiting line turns final after the row below it is placed.
+    if (e.surface === 'terminal' && e.viewport?.isFullscreen && !e.props.isExpanded && !turnLines.has(e.requestId)) {
+      if (turnLines.size > 500) turnLines.clear()
+      turnLines.add(e.requestId)
+      // Armed a beat later, and only if no row was placed meanwhile: in a reload pass the rows above it may place after its draw.
+      const before = prevRow
+      const turn = e.requestId
+      void $.clock.after(0, () => { if (prevRow === before) turnAbove = turn })
+    }
+    const line = await next(e)
+    if (e.surface !== 'terminal' || !e.viewport?.isFullscreen || e.props.isExpanded) return line
+    const wait = e.props.waitingFor
+    if (wait) {
+      const counts = ([[wait.agents.length, 'agent'], [wait.workflows, 'workflow']] as const).filter(([n]) => n > 0)
+      if (!counts.length) return line
+      const { Box, Text } = $.ui.resolve(e)
+      // A corner until a done row of what it waits on lands below it, then a fork.
+      return (
+        <Box flexDirection="column">
+          <Text color="promptBorder">│</Text>
+          <Box>
+            <Text color="promptBorder">{turnForks.has(e.requestId) ? '├┄' : '╰┄'}</Text>
+            <Text color="claude">◌</Text>
+            <Text color="inactive"> Waiting on </Text>
+            {counts.flatMap(([n, noun], i) => [
+              ...(i ? [<Text color="inactive"> + </Text>] : []),
+              <Text color="claude" bold>{String(n)}</Text>,
+              <Text color="inactive">{` ${noun}${n === 1 ? '' : 's'}`}</Text>,
+            ])}
+            <Text>{' '}</Text>
+            <Box width={1} flexGrow={1} height={1} overflow="hidden">
+              <Text color="promptBorder">{'┄'.repeat(400)}</Text>
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+    const id = e.requestId
+    if (!transcriptPath) {
+      void $.session.info().then(i => {
+        if (i.transcriptPath && i.transcriptPath !== transcriptPath) { transcriptPath = i.transcriptPath; $.ui.invalidate('ui.render') }
+      }, () => {})
+    }
+    // The done time is the line's own turn_duration row's, so a resumed chat shows the turn's time, not the resume's.
+    let done: string | undefined
+    if (transcriptPath) {
+      let scan = scans.get(transcriptPath)
+      if (!scan) scans.set(transcriptPath, scan = newScan())
+      const ms = scan.times.get(id.slice(0, ID_PREFIX))
+      if (ms !== undefined) done = doneAt(ms)
+      else if (!seeking.has(id)) {
+        if (seeking.size > 500) seeking.clear()
+        seeking.add(id)
+        const s = scan
+        const path = transcriptPath
+        const read: ReadText = (f, offset, length) => $.fs.read(f, { offset, length }) as Promise<string>
+        // The engine writes the row about as the line first draws, so it reads again a few times.
+        const look = (tries: number) => void sentAt(read, path, s, id).then(v => {
+          if (v !== undefined) { seeking.delete(id); $.ui.invalidate('ui.render') }
+          else if (tries > 0) void $.clock.after(RESCAN_MS, () => look(tries - 1))
+          else seeking.delete(id)
+        }, () => seeking.delete(id))
+        look(RESCANS)
+      }
+    }
+    // Copy takes the turn's last reply as written, as /copy does; it shows while the pointer is on the line.
+    const answer = scans.get(transcriptPath)?.answers.get(id.slice(0, ID_PREFIX))
+    const copyKey = `copy:turn:${id}`
+    const isCopied = copied.has(copyKey)
+    // The turn's last reply block joins this group, so a pointer on the text Copy takes shows it.
+    const group = `turn:${id.slice(0, ID_PREFIX)}`
+    const { Box, Text, Button } = $.ui.resolve(e)
+    // The │ row stands where the engine leaves its blank row, so the corner meets the rail.
+    return (
+      <Box flexDirection="column" hover={{ scope: group }}>
+        <Text color="promptBorder">│</Text>
+        <Box>
+          <Text color="promptBorder">{turnForks.has(id) ? '├─ ' : '╰─ '}</Text>
+          {/* shortcut: the props carry no budget or hidden-messages count, so a line showing them loses them; keep the engine's line once one shows. */}
+          <Text color="inactive">{`✻ ${e.props.word} for ${durationText(e.props.durationMs)}${done ? ` · done ${done}` : ''} `}</Text>
+          <Box width={1} flexGrow={1} height={1} overflow="hidden">
+            <Text color="promptBorder">{'─'.repeat(400)}</Text>
+          </Box>
+          {answer && (
+            <Box {...(isCopied ? { display: 'flex' } : { display: 'none', hover: { display: 'flex', scope: group } })}>
+              <Text>{' '}</Text>
+              <Button key={copyKey} plain onPress={press => void copy($, copyKey, answer, press.surface).catch(() => undefined)}>
+                <Text color={isCopied ? 'success' : 'text'}>{isCopied ? '✓ Copied' : '⧉ Copy'}</Text>
+              </Button>
+              <Text> </Text>
+              <Text color="promptBorder">─</Text>
+            </Box>
+          )}
+        </Box>
+      </Box>
+    )
+  })
+  on('ui.render', { component: ['CommandOutput', 'Placed'] }, async ($, e, next) => {
+    // The same wait as folio's own rows, so after a reload the rows above are placed first.
+    await reopen(e, () => $.session.messages({ last: 1 }))
+    if (e.surface === 'terminal' && !breaks.has(e.requestId)) {
+      breaks.add(e.requestId)
+      prevRow = e.requestId
+      takeTurn(false, (ms, f) => void $.clock.after(ms, f))
+    }
+    return next(e)
+  })
+
   on('ui.render', { component: ['UserMessage', 'AssistantMessage', 'ToolGroup', 'ToolUse'] }, async ($, e, next) => {
     // Before any row is placed: after a reload a finish row can draw in the same pass as its launch row.
     if (e.component === 'ToolUse' && e.props.tool === 'Agent') {
@@ -1551,8 +1959,11 @@ export const register: Register = on => {
       if (skills.size > 500) skills.clear()
       skills.set(e.requestId, String(e.props.input?.skill ?? ''))
     }
-    await reopen(e, () => $.session.messages({ last: 1 }))
-    place(() => $.ui.invalidate('ui.render'), e)
+    const redraw = () => $.ui.invalidate('ui.render')
+    const messages = () => $.session.messages({ last: 1 })
+    await reopen(e, messages)
+    // Folio draws a shell finish row only for a launch it saw live, so its first draw is new.
+    place(redraw, (ms, f) => void $.clock.after(ms, f), e, e.component === 'UserMessage' && !placed.has(e.requestId) && isShellFinish(e))
     // A group grows as calls join it, so its calls are read on every draw.
     if (e.component === 'ToolGroup' && placed.has(e.requestId)) callIds.set(e.requestId, e.props.calls.map((c: ToolGroupCall) => c.tool_use_id).filter(Boolean))
     const agent = e.component === 'ToolUse' && e.props.tool === 'Agent' ? agents.get(e.requestId) : undefined
@@ -1578,14 +1989,15 @@ export const register: Register = on => {
       if (replyOf.size > 500) replyOf.clear()
       replyOf.set(`${e.requestId}:${e.viewport?.columns}`, e.props.onScreen.of)
     }
-    const above = hookRowsAbove(e, (f, offset, length) => $.fs.read(f, { offset, length }) as Promise<string>, () => $.ui.invalidate('ui.render'))
+    // A group's own hook drops this row: the group's reach goes on outside it.
+    const { lines: above, stop } = e.component === 'ToolGroup' ? { lines: 0, stop: false } : hookRowsAbove(e, (f, offset, length) => $.fs.read(f, { offset, length }) as Promise<string>, () => $.ui.invalidate('ui.render'), (ms, f) => void $.clock.after(ms, f))
     // The reply right after an image prompt reaches up over the engine's image rows, as the first framed row does.
     const imgs = prompt ? promptHeight(prompt, e.viewport?.columns ?? 80) : 0
     const known = replyOf.get(`${e.requestId}:${e.viewport?.columns}`)
     if (isReply && known !== undefined) {
       const prev = rowBefore.get(e.requestId)
       const isOpen = !!prev && (!!frameOf(prev)?.open || !!callIds.get(prev)?.some(id => frameOf(id)?.open))
-      const hasGap = (prompt && !/^\/[\w:-]+(\s|$)/.test(prompts.get(prompt) ?? '')) || isOpen || (!!prev && replies.has(prev))
+      const hasGap = (prompt && !/^\/[\w:-]+(\s|$)/.test(prompts.get(prompt) ?? '')) || isOpen || e.requestId === reopenedAt || (!!prev && replies.has(prev))
       const parts = split(e.props.text)
       const lead = Math.max(0, parts.findIndex(x => !('rule' in x)))
       // The engine's ● paints over the rail's row, so one top anchor fits views with and without the blank row above it.
@@ -1602,10 +2014,17 @@ export const register: Register = on => {
         )
       }
     }
-    let out = hooked
-    if (above) {
-      const { Box, Text } = $.ui.resolve(e)
-      out = <Box flexDirection="column" marginTop={-above}>{Array.from({ length: above }, () => <Text color="promptBorder">│</Text>)}{hooked}</Box>
+    let out = above ? reachOver($.ui.resolve(e), hooked, above, stop) : hooked
+    // The engine leaves one blank line above a reply; under a break row it gets two, as above a prompt.
+    if (e.component === 'AssistantMessage' && breaks.has(rowBefore.get(e.requestId) ?? '')) {
+      const { Box } = $.ui.resolve(e)
+      out = <Box flexDirection="column" marginTop={1}>{out}</Box>
+    }
+    // The turn's last reply block lights its turn line's Copy (the line's hook names the group).
+    const turn = e.component === 'AssistantMessage' && e.surface === 'terminal' && e.viewport?.isFullscreen && transcriptPath ? scans.get(transcriptPath)?.turnOf.get(e.requestId.slice(0, ID_PREFIX)) : undefined
+    if (turn) {
+      const { Box } = $.ui.resolve(e)
+      out = <Box flexDirection="column" hover={{ scope: `turn:${turn}` }}>{out}</Box>
     }
     if (!imgs) return out
     joinNote('reply', prompt!, { row: e.requestId, imgs })
@@ -1628,11 +2047,20 @@ export const register: Register = on => {
     const native = await next(isStripped && edits?.length && bashEditDiff && typeof e.props.output === 'object' ? { ...e, props: { ...e.props, output: rest } } : e)
     const seg = runs.has(e.requestId) ? segmentOf(e.requestId) : undefined
     // A lone edit's block goes through isEdit below; a running call's stays.
-    const isLoneRow = !!e.viewport?.isFullscreen && !(e.props.tool in EDIT) && !members.get(e.requestId)?.call.isRunning && isLoneFold(e.props.tool, e.props.isErrored, members.get(e.requestId)?.call.isInterrupted ?? (e.props as { isInterrupted?: boolean }).isInterrupted)
+    const isLoneRow = !!e.viewport?.isFullscreen && !(e.props.tool in EDIT) && !members.get(e.requestId)?.call.isRunning && isLoneFold(e.props.tool, e.props.isErrored, members.get(e.requestId)?.call.isInterrupted ?? (e.props as { isInterrupted?: boolean }).isInterrupted, e.props.output, !!bashEdits.get(e.requestId)?.length)
     const isFoldRow = !!seg && (seg.ids.length > 1 || isLoneRow)
     const isEdit = isFoldRow || (runs.has(e.requestId) && editSummary(e.props.tool, e.props.output, e.props.isErrored)) || (!!bashEdits.get(e.requestId)?.length && !e.props.isErrored && !scripts.has(e.requestId)) || lostWrites.has(e.requestId)
     const isScriptRow = scripts.has(e.requestId) && !e.props.isErrored && !!e.viewport?.isFullscreen
     const isFailed = !!failedOf(e.requestId, e.props.tool, e.props.output, e.props.isErrored, members.get(e.requestId)?.call.isInterrupted ?? (e.props as { isInterrupted?: boolean }).isInterrupted)
+    // No gap row, as the engine draws it; with no call row above it, it joins the card.
+    if (isFolded && e.viewport?.isFullscreen && isEngineRow(e.props.tool, e.props.isErrored)) {
+      if (!frameOf(e.requestId)) {
+        if (unframed.size > 500) unframed.clear()
+        unframed.add(e.requestId)
+      }
+      if (e.props.tool === 'Monitor') return onRail($.ui.resolve(e), e.requestId, e.viewport.columns, native, isInvalidInput(e.props.output))
+      return framed($.ui.resolve(e), frameOf(e.requestId), e.viewport?.columns ?? 80, native, 1, 0, undefined, e.requestId, isInvalidInput(e.props.output))
+    }
     if (!hideEditDiff || e.surface !== 'terminal' || e.props.isExpanded || !(isEdit || isScriptRow || isFailed || toolRow(e.props.tool, {}, e.props.output, e.props.isErrored))) return native
     const { Box } = $.ui.resolve(e)
 
@@ -1650,14 +2078,6 @@ export const register: Register = on => {
     const call: ToolGroupCall = { tool_use_id: e.requestId, tool, input, isRunning, isErrored, isInterrupted, output }
     if (runs.has(e.requestId) && remember(e.requestId, call)) $.ui.invalidate('ui.render')
     const seg = runs.has(e.requestId) ? segmentOf(e.requestId) : undefined
-    if (!isRunning && (!seg || shownCalls(seg.calls).length === 1) && failedOf(e.requestId, tool, output, isErrored, isInterrupted)) {
-      const elements = $.ui.resolve(e)
-      // The run's owner draws it, as the intent row before it draws nothing.
-      if (seg && seg.owner !== e.requestId) return <elements.Box />
-      return failedRow(elements, e.requestId, call, columns, await $.session.root().catch(() => ''))
-    }
-    // A cut row keeps its native row.
-    if (runs.has(e.requestId) && !seg) return native
     // A result drawn first has no record yet; a run's owner draws every member's count.
     const summary = seg && tool in EDIT && !isRunning && !isInterrupted ? editSummary(tool, output, isErrored) : undefined
     if (seg && summary && !done.has(e.requestId)) {
@@ -1669,8 +2089,8 @@ export const register: Register = on => {
       if (seg.ids.length > 1) $.ui.invalidate('ui.render')
     }
     // Before the Bash, lost-write and running branches: a live Edit in a mixed run draws inside the fold.
-    // A lone Edit or Write folds only with counts: a held edit or one with no diff keeps its native row.
-    if (seg && (seg.ids.length > 1 || (e.viewport?.isFullscreen && !isRunning && isLoneFold(tool, isErrored, isInterrupted) && (!(tool in EDIT) || summary)))) {
+    // A lone Edit or Write folds only with counts or a failure: a held edit or one with no diff keeps its native row.
+    if (seg && (seg.ids.length > 1 || (e.viewport?.isFullscreen && !isRunning && isLoneFold(tool, isErrored, isInterrupted, output, !!bashEdits.get(e.requestId)?.length) && (!(tool in EDIT) || summary || isErrored)))) {
       const elements = $.ui.resolve(e)
       if (!('Client' in elements)) return native
       if (seg.owner !== e.requestId) return <elements.Box />
@@ -1681,29 +2101,18 @@ export const register: Register = on => {
       }
       return foldCalls(elements, e.requestId, columns, await $.session.root().catch(() => ''), seg.calls, isLive) ?? native
     }
+    // Where no fold is possible, as off the fullscreen layout, a failed call draws its own row.
+    if (!isRunning && failedOf(e.requestId, tool, output, isErrored, isInterrupted)) {
+      return failedRow($.ui.resolve(e), e.requestId, call, columns, await $.session.root().catch(() => ''))
+    }
     const bashEdit = bashEdits.get(e.requestId)?.length ? bashEdits.get(e.requestId) : undefined
     // The root, not cwd(): a shell `cd` moves cwd(), and every row would shift with it.
     const name = namer(tool in EDIT || bashEdit ? await $.session.root().catch(() => '') : '', e.viewport?.columns)
     if (bashEdit) {
-      // Off the fullscreen layout a failed write keeps the native row, as a plain file row would read as a success.
-      if (isRunning || isInterrupted || (isErrored && !e.viewport?.isFullscreen)) return native
-      // A script's title names its command even for one file; off the fullscreen layout it keeps the engine row.
-      const isScript = scripts.has(e.requestId)
-      if (isScript && !e.viewport?.isFullscreen) return native
-      // On the fullscreen layout only a failed write gets here: every other finished call folds above.
-      if (e.viewport?.isFullscreen && isErrored) {
-        const command = String((input as { command?: unknown } | undefined)?.command ?? '').split('\n')[0]!
-        const add = bashEdit.reduce((sum, c) => sum + c.add, 0)
-        const del = bashEdit.reduce((sum, c) => sum + c.del, 0)
-        const failed: Piece[] = isErrored ? [{ text: '  ' }, { text: 'failed', color: 'error' }] : []
-        const room = columns - 8 - failed.reduce((sum, p) => sum + p.text.length, 0) - countPieces(add, del).reduce((sum, p) => sum + p.text.length, 0)
-        const title: Piece[] = [{ text: 'Ran', bold: true }, { text: ' (', color: 'promptBorder' }, { text: clip(command, room) }, { text: ')', color: 'promptBorder' }, ...failed]
-        // Not errored to foldCalls, which leaves a failed group call's writes out; the title says `failed`.
-        const call = { tool_use_id: e.requestId, tool, input, isRunning, isErrored: false, isInterrupted, output }
-        const folded = foldCalls($.ui.resolve(e), e.requestId, columns, await $.session.root().catch(() => ''), [call], false, title, true)
-        if (folded) return folded
-      }
-      if (isScript) return native
+      // A failed write folds above; elsewhere it keeps the native row, as a plain file row would read as a success.
+      if (isRunning || isInterrupted || isErrored) return native
+      // A script folds above on the fullscreen layout; off it, it keeps the engine row.
+      if (scripts.has(e.requestId)) return native
       const elements = $.ui.resolve(e)
       const { Box, Text } = elements
       const dot = <Text color="success">●</Text>
@@ -1747,7 +2156,15 @@ export const register: Register = on => {
       }
       return textRow(elements, e.requestId, columns, isLive ? <Text color="inactive">{isLit ? '●' : ' '}</Text> : <Text color="success">●</Text>, other)
     }
-    if (!seg) return native
+    if (!seg) {
+      if (!isEngineRow(tool, isErrored) || !e.viewport?.isFullscreen) return native
+      // This row is placed now: a result row drawn before it can draw its rail.
+      if (unframed.delete(e.requestId)) $.ui.invalidate('ui.render')
+      if (isInvalidInput(output)) return native
+      if (tool === 'Monitor') return onRail($.ui.resolve(e), e.requestId, columns, native)
+      // The engine draws a blank row above the call row's text, so the rail runs 2 rows.
+      return framed($.ui.resolve(e), frameOf(e.requestId), columns, native, 2, 1, undefined, e.requestId)
+    }
     // A running lone Read, Grep or Glob call: one plain row; once done it folds above.
     if (e.viewport?.isFullscreen && isRunning && !isErrored && !isInterrupted && tool !== 'Bash' && !tool.startsWith('mcp__') && !(tool in EDIT) && !(tool in RUNNING)) {
       const liveLabel = kindOf(tool)[1]
@@ -1791,13 +2208,25 @@ export const register: Register = on => {
     const native = await next(e)
     const { task } = e.props
     const fin = finishOf(e)
-    if (!fin) return native
+    if (!fin) return isNotice(e) && e.viewport?.isFullscreen ? onRail($.ui.resolve(e), e.requestId, e.viewport.columns, native) : native
     const columns = e.viewport?.columns ?? 80
     const { agent, arg, ended, skill, agentId } = fin
     const elements = $.ui.resolve(e)
     // Solid: the work has joined back; only its launch row keeps the background dash.
     if (agent || skill !== undefined) return agentRow(elements, e.requestId, columns, ended, agent, arg, false, task.durationMs, skill, opener($, e, agentId))
     const tag = task.durationMs === undefined ? ended : `${ended} · ${durationText(task.durationMs)}`
+    const id = `finish:${e.requestId}`
+    const seg = segmentOf(id)
+    // Joined with other rows: the run's owner draws the fold, the rest an empty Box.
+    if (seg && seg.calls.length > 1) {
+      if (seg.owner !== id) return <elements.Box />
+      const isLive = seg.calls.some(isGoing)
+      if (isLive) {
+        blinking.add(e.requestId)
+        blink ??= $.clock.every(BLINK_MS, () => toggleBlink(() => $.ui.invalidate('ui.render')))
+      }
+      return foldCalls(elements, e.requestId, columns, await $.session.root().catch(() => ''), seg.calls, isLive) ?? native
+    }
     // Off the fullscreen layout a printed row cannot open, so it keeps the command.
     if (!e.viewport?.isFullscreen) return textRow(elements, e.requestId, columns, <elements.Text color={stateColour(ended)}>◼</elements.Text>, ['Bash', arg, <elements.Text color={stateColour(ended)}>{tag}</elements.Text>])
     // Folds like a 1-command run; a press opens it to the command.
@@ -1805,22 +2234,24 @@ export const register: Register = on => {
       { text: '  ' }, { text: tag, color: stateColour(ended) }]
     // No id: the launch row already draws the files the command wrote.
     const call: ToolGroupCall = { tool: 'Bash', input: { command: arg }, isRunning: false, isErrored: false, isInterrupted: false }
-    return foldCalls(elements, e.requestId, columns, '', [call], false, title, false, ended) ?? native
+    return foldCalls(elements, e.requestId, columns, '', [call], false, title, ended) ?? native
   })
 
   // A reply still streaming skips the hook below, so md-display.pl draws its lines from this width.
+  // ` full` tells it folio's turn line closes a TL;DR reply, so it leaves out its own closing line.
   on('ui.render', { component: ['UserMessage', 'AssistantMessage'] }, async ($, e, next) => {
     const columns = e.surface === 'terminal' ? e.viewport?.columns : undefined
+    const full = columns && e.viewport?.isFullscreen ? ' full' : ''
     let sid = ''
     try { if (columns) sid = await $.session.id() } catch {}
     // Keyed by session too: a /clear can go on under a new id with no session.end reaching folio.
-    if (sid && `${sid}:${columns}` !== wroteColumns) {
-      wroteColumns = `${sid}:${columns}`
+    if (sid && `${sid}:${columns}${full}` !== wroteColumns) {
+      wroteColumns = `${sid}:${columns}${full}`
       try {
         // $.fs can't see owner or mode, so sh makes and checks the private per-user dir that rules-guard.mjs uses (no group or other bits; setgid ok); no output, no write.
         // Checked on every write, never cached: a tmp cleaner could delete the dir and another user re-make it.
         const r = await $.process.run(['sh', '-c', 'd="$1/claudzilla-rules-$(id -u)"; mkdir -m 700 -p "$d" 2>/dev/null; [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && case "$(ls -ld "$d")" in d???--[-S]--[-T]*) printf %s "$d" ;; *) exit 1 ;; esac', 'sh', (await $.env.get('TMPDIR')) || '/tmp'])
-        if (r.exitCode === 0 && r.stdout) await $.fs.write(`${r.stdout}/cols-${sid}`, String(columns))
+        if (r.exitCode === 0 && r.stdout) await $.fs.write(`${r.stdout}/cols-${sid}`, `${columns}${full}`)
       } catch {}
     }
     return next(e)
@@ -1836,18 +2267,130 @@ export const register: Register = on => {
     const parts = split(e.props.text)
     const rules = parts.filter(p => 'rule' in p).length
     const codes = parts.filter(p => 'code' in p).length
-    if (!rules && !codes) {
+    const tables = parts.filter(p => 'table' in p).length
+    if (!rules && !codes && !tables) {
       note(e.requestId, 'plain', { split: false, reason: 'no frame lines' })
       return next(e)
     }
     if (rules) note(e.requestId, 'split', { split: true, rules, chunks: parts.length - rules, columns: e.viewport?.columns ?? 80, first: !!e.props.isFirstOfReply })
+    else if (tables) note(e.requestId, 'table', { split: false, reason: 'tables', tables, codes })
     else note(e.requestId, 'fenced', { split: false, reason: 'code blocks', codes })
     const { Box, Text, Button, Code, Link } = $.ui.resolve(e)
     // The engine indents only the block that draws the bullet, so later chunks take its two columns here.
     const indent = e.props.isFirstOfReply ? 2 : 0
-    const room = Math.max((e.viewport?.columns ?? 80) - indent - 2, 4)
+    const columns = e.viewport?.columns ?? 80
+    const room = Math.max(columns - indent - 2, 4)
     const rows = []
     let isFirst = e.props.isFirstOfReply
+    const copyButton = (k: string, text: string) => (
+      <Button key={k} plain onPress={p => void copy($, k, text, p.surface).catch(() => undefined)}>
+        <Text color={copied.has(k) ? 'success' : 'text'}>{copied.has(k) ? '✓ Copied' : '⧉ Copy'}</Text>
+      </Button>
+    )
+    // Every edge drawn here at a fixed width: a mod's Box cannot drop one border side or overlap it.
+    const line = (edge: string, left: string, right: string, label: any, end: any) => (
+      <Box>
+        <Text color={edge}>{left}</Text>
+        {label}
+        <Box width={1} flexGrow={1} height={1} overflow="hidden">
+          <Text color={edge}>{'─'.repeat(400)}</Text>
+        </Box>
+        {end}
+        <Text color={edge}>{right}</Text>
+      </Box>
+    )
+    const side = (edge: string, width: number, content: any, k: string) => (
+      <Box key={k} width={width}>
+        <Text color={edge}>{'│ '}</Text>
+        <Box width={width - 4}>{content}</Box>
+        <Text color={edge}>{' │'}</Text>
+      </Box>
+    )
+    const diffRows = (block: string, hunks: DiffHunk[], bullet: boolean) => {
+      const edge = 'promptBorder'
+      // One line as rows that fit a card `width` wide: a cut could hide the changed words, so it wraps under its text.
+      // Each span gets its own paint so cutSpans never merges two changed spans into one shaded piece.
+      const cut = (list: { text: string; changed: boolean }[], bg: string, width: number) =>
+        cutSpans(list.map(s => ({ text: tabs(s.text), paint: s.changed ? { backgroundColor: bg } : {} })), width - 4).map(plainEnd)
+      const draw = (rows: Span[][]) =>
+        rows.map(row => (
+          <Text wrap="truncate-end">
+            {row.length ? row.map(s => (s.paint.backgroundColor ? <Text backgroundColor={s.paint.backgroundColor}>{s.text}</Text> : s.text)) : ' '}
+          </Text>
+        ))
+      // The space a row breaks at stays plain, so shading never ends in a blank cell.
+      const plainEnd = (row: Span[]) => {
+        const last = row.at(-1)
+        const kept = last?.paint.backgroundColor ? last.text.trimEnd() : last?.text
+        return !last || kept === last.text ? row : [...row.slice(0, -1), ...(kept ? [{ ...last, text: kept }] : []), { text: last.text.slice(kept!.length), paint: {} }]
+      }
+      const plain = (list: { text: string }[]) => list.map(s => s.text).join('')
+      // A tab draws as 2 spaces, the width cells() gives it; the parsed text keeps it so Copy does.
+      const tabs = (text: string) => text.replace(/\t/g, '  ')
+      const top = (label?: string) => line(edge, label ? '╭─ ' : '╭─', '─╮', label ? <Box><Text bold>{label}</Text><Text>{' '}</Text></Box> : null, null)
+      // Copy waits in the bottom edge, as on tables: a reveal on a card's top row stays shown after the pointer leaves.
+      // A card's rows sit in separate row Boxes, so the card is a hover scope named by its Copy key, not a keyed Box.
+      const bottom = (k: string, text: string) =>
+        line(edge, '╰', '─╯', null, (
+          <Box {...(copied.has(k) ? { display: 'flex' } : { display: 'none', hover: { display: 'flex', scope: k } })}>
+            <Text>{' '}</Text>
+            {copyButton(k, text)}
+            <Text>{' '}</Text>
+          </Box>
+        ))
+      const out: any[] = []
+      hunks.forEach((hunk, hi) => {
+        const [wl, wr] = pairWidths(room)
+        // A line that wraps in its side card stacks at full width, when it fits there.
+        const layout = layoutOf(hunk, columns, [wl - 4, wr - 4], room - 4)
+        const key = (s: string) => `copy:${block}:${hi}:${s}`
+        const before = hunk.rows.flatMap(r => (r.left ? [plain(r.left)] : [])).join('\n')
+        const after = hunk.rows.flatMap(r => (r.right ? [plain(r.right)] : [])).join('\n')
+        const lines: any[] = hunk.label ? [<Text color={MUTED} wrap="truncate-end">{tabs(hunk.label)}</Text>] : []
+        const col = (width: number, node: any, scope: string) => <Box flexDirection="column" width={width} hover={{ scope }}>{node}</Box>
+        if (layout === 'pair') {
+          const gap = (arrow: boolean) => <Box width={3}><Text color="promptBorder">{arrow ? ' → ' : '   '}</Text></Box>
+          const both = (l: any, r: any, arrow: boolean) => <Box>{col(wl, l, key('l'))}{gap(arrow)}{col(wr, r, key('r'))}</Box>
+          lines.push(both(top('Before'), top('After'), false))
+          const body: [any, any][] = []
+          for (const r of hunk.rows) {
+            const [lc, rc] = [cut(r.left ?? [], 'diffRemovedWord', wl), cut(r.right ?? [], 'diffAddedWord', wr)]
+            const [l, rt] = [draw(lc), draw(rc)]
+            // The shorter side pads with blank rows, so the next line starts level on both cards.
+            for (let n = 0; n < Math.max(l.length, rt.length); n++)
+              body.push([side(edge, wl, l[n] ?? <Text>{' '}</Text>, 'l'), side(edge, wr, rt[n] ?? <Text>{' '}</Text>, 'r')])
+          }
+          // One arrow per pair, on its middle row, so it stays put however the lines wrap.
+          const mid = Math.floor((body.length - 1) / 2)
+          body.forEach(([l, rt], n) => lines.push(both(l, rt, n === mid)))
+          lines.push(both(bottom(key('l'), before), bottom(key('r'), after), false))
+        } else {
+          const card = (s: 'l' | 'r') => {
+            const k = key(s)
+            lines.push(col(room, top(s === 'l' ? 'Before' : 'After'), k))
+            for (const r of hunk.rows) {
+              const list = s === 'l' ? r.left : r.right
+              if (list) for (const row of draw(cut(list, s === 'l' ? 'diffRemovedWord' : 'diffAddedWord', room))) lines.push(col(room, side(edge, room, row, 'l'), k))
+            }
+            lines.push(col(room, bottom(k, s === 'l' ? before : after), k))
+          }
+          if (layout !== 'after') card('l')
+          if (layout === 'stack')
+            lines.push(<Box width={room}><Text>{' '.repeat(Math.floor((room - 1) / 2))}</Text><Text color={edge}>↓</Text></Box>)
+          if (layout !== 'before') card('r')
+        }
+        lines.forEach((node, n) => {
+          const first = bullet && hi === 0 && n === 0
+          out.push(
+            <Box marginTop={n === 0 ? 1 : undefined} marginLeft={first ? undefined : indent}>
+              {first ? <Text color="text">● </Text> : null}
+              {node}
+            </Box>,
+          )
+        })
+      })
+      return out
+    }
     for (const [i, p] of parts.entries()) {
       if ('rule' in p) {
         rows.push(
@@ -1857,110 +2400,162 @@ export const register: Register = on => {
         )
       } else if ('code' in p) {
         const { lang, body } = p.code
+        const hunks = parseDiff(lang, body)
+        if (hunks) {
+          rows.push(...diffRows(`${e.requestId}:${i}`, hunks, isFirst))
+          isFirst = false
+          continue
+        }
         const cmd = runText(lang, body)
         const block = `${e.requestId}:${i}`
         const ran = outputs.get(block)
         const shown = ran && !hidden.has(block)
         const output: Span[][] = shown ? [...(ran.more ? [[{ text: `… ${ran.more} earlier lines`, paint: {} }]] : []), ...ran.tail] : []
         const edge = cmd ? 'bashBorder' : 'promptBorder'
-        // Every edge drawn here at a fixed width: a mod's Box cannot drop one border side or overlap it.
-        const line = (left: string, right: string, label: any, end: any) => (
-          <Box>
-            <Text color={edge}>{left}</Text>
-            {label}
-            <Box width={1} flexGrow={1} height={1} overflow="hidden">
-              <Text color={edge}>{'─'.repeat(400)}</Text>
-            </Box>
-            {end}
-            <Text color={edge}>{right}</Text>
-          </Box>
-        )
-        const side = (content: any, k: string) => (
-          <Box key={k} width={room}>
-            <Text color={edge}>{'│ '}</Text>
-            <Box width={room - 4}>{content}</Box>
-            <Text color={edge}>{' │'}</Text>
-          </Box>
-        )
-        const copyButton = (k: string, text: string) => (
-          <Button key={k} plain onPress={p => void copy($, k, text, p.surface).catch(() => undefined)}>
-            <Text color={copied.has(k) ? 'success' : 'text'}>{copied.has(k) ? '✓ Copied' : '⧉ Copy'}</Text>
-          </Button>
-        )
         const wide = (l: string) => cells(l) > room - 4
         const isWrapped = wrapped.has(block)
         const cutNow = cmd ? output.some(l => wide(text(l))) : body.split('\n').some(wide)
         const wrapKey = `wrap:${block}`
-        const wrapHover = { scope: wrapKey, color: 'text' }
         const runLabel = live.has(block) ? '■ Stop' : armed.has(block) ? '▶ Run? click again' : ran ? '▶ Run again' : '▶ Run'
         const runColor = live.has(block) ? 'error' : armed.has(block) ? 'warning' : 'success'
+        const copyKey = `copy:${block}`
+        const outKey = `copyout:${block}`
+        const run = cmd ? (
+          <Button key={`run:${block}`} plain onPress={() => void press($, cmd, block).catch(() => undefined)}>
+            <Text color={runColor}>{runLabel}</Text>
+          </Button>
+        ) : null
+        const wrap = cutNow ? (
+          <Button key={wrapKey} plain onPress={() => { isWrapped ? wrapped.delete(block) : wrapped.add(block); $.ui.invalidate('ui.render') }}>
+            <Text color="text">{isWrapped ? '→ Unwrap' : '↩ Wrap'}</Text>
+          </Button>
+        ) : null
+        // Hide and the output's Copy wait for the end: half an output is not worth taking.
+        const hide = shown && !live.has(block) ? (
+          <Button key={`hide:${block}`} plain onPress={() => { hidden.add(block); $.ui.invalidate('ui.render') }}>
+            <Text color="error">{'✕ Hide'}</Text>
+          </Button>
+        ) : null
+        // A section's bottom edge holds its buttons, as on tables and diff cards. Its Copy waits hidden until the section is hovered, first, so the buttons after it never move.
+        const bar = (left: string, corner: string, label: any, k: string | null, copyText: string, ...after: any[]) => {
+          const rest = after.filter(Boolean)
+          return line(edge, left, rest.length ? ` ─${corner}` : `─${corner}`, label, (
+            <Box>
+              {k ? (
+                <Box {...(copied.has(k) ? { display: 'flex' } : { display: 'none', hover: { display: 'flex', scope: k } })}>
+                  <Text>{' '}</Text>
+                  {copyButton(k, copyText)}
+                  {rest.length ? <Text color={edge}>{' │'}</Text> : <Text>{' '}</Text>}
+                </Box>
+              ) : null}
+              {rest.map((b, n) => <Box>{n ? <Text color={edge}>{' │'}</Text> : null}<Text>{' '}</Text>{b}</Box>)}
+            </Box>
+          ))
+        }
         const card = (
           <Box flexDirection="column" width={room}>
-            {line(
-              lang ? '╭─ ' : '╭─',
-              ' ─╮',
-              lang ? <Box><Text color="subtle">{lang}</Text><Text>{' '}</Text></Box> : null,
-              <Box>
-                <Text>{' '}</Text>
-                {cmd ? (
-                  <Box>
-                    <Button key={`run:${block}`} plain onPress={() => void press($, cmd, block).catch(() => undefined)}>
-                      <Text color={runColor}>{runLabel}</Text>
-                    </Button>
-                    <Text color={edge}>{' │ '}</Text>
-                  </Box>
-                ) : null}
-                {copyButton(`copy:${block}`, body)}
-              </Box>,
-            )}
-            {(cmd || isWrapped ? body.split('\n').flatMap(l => cutSpans([{ text: l, paint: {} }], room - 4)) : body.split('\n').map(l => [{ text: l, paint: {} }])).map((r, n) =>
-              side(
-                r.some(s => s.href) ? (
-                  // Link takes inline children only, so a row with a split URL drops Code's syntax colour.
-                  <Text color="text" wrap="truncate-end">{r.map(s => (s.href ? <Link href={s.href}>{s.text}</Link> : s.text))}</Text>
-                ) : (
-                  <Code source={r.map(s => s.text).join('') || ' '} language={lang || undefined} wrap="truncate-end" />
-                ),
-                `c${n}`,
-              ),
-            )}
-            {shown
-              ? line(
-                  '├─ ',
-                  live.has(block) ? '─┤' : ' ─┤',
-                  <Box><Text color="subtle">{ran.end ? `output · ${ran.end}` : 'output'}</Text><Text>{' '}</Text></Box>,
-                  live.has(block) ? null : (
-                    <Box>
-                      <Text>{' '}</Text>
-                      <Button key={`hide:${block}`} plain onPress={() => { hidden.add(block); $.ui.invalidate('ui.render') }}>
-                        <Text color="error">{'✕ Hide'}</Text>
-                      </Button>
-                      <Text color={edge}>{' │ '}</Text>
-                      {copyButton(`copyout:${block}`, ran.text)}
-                    </Box>
+            <Box flexDirection="column" hover={{ scope: copyKey }}>
+              {line(edge, lang ? '╭─ ' : '╭─', '─╮', lang ? <Box><Text color="subtle">{lang}</Text><Text>{' '}</Text></Box> : null, null)}
+              {(cmd || isWrapped ? body.split('\n').flatMap(l => cutSpans([{ text: l, paint: {} }], room - 4)) : body.split('\n').map(l => [{ text: l, paint: {} }])).map((r, n) =>
+                side(
+                  edge,
+                  room,
+                  r.some(s => s.href) ? (
+                    // Link takes inline children only, so a row with a split URL drops Code's syntax colour.
+                    <Text color="text" wrap="truncate-end">{r.map(s => (s.href ? <Link href={s.href}>{s.text}</Link> : s.text))}</Text>
+                  ) : (
+                    <Code source={r.map(s => s.text).join('') || ' '} language={lang || undefined} wrap="truncate-end" />
                   ),
-                )
-              : null}
-            {(cmd && isWrapped ? output.flatMap(l => cutSpans(l, room - 4, SHOWN)) : output).map((l, n) =>
-              side(<Text wrap="truncate-end">{l.length ? l.map(s => { const t = Object.keys(s.paint).length ? <Text {...s.paint}>{s.text}</Text> : s.text; return s.href ? <Link href={s.href}>{t}</Link> : t }) : ' '}</Text>, `o${n}`),
-            )}
-            {line(
-              '╰',
-              cutNow ? ' ─╯' : '╯',
-              null,
-              cutNow ? (
-                <Box>
-                  <Text>{' '}</Text>
-                  <Button key={wrapKey} plain hover={wrapHover} onPress={() => { isWrapped ? wrapped.delete(block) : wrapped.add(block); $.ui.invalidate('ui.render') }}>
-                    <Text color="inactive" hover={wrapHover}>{isWrapped ? '→ Unwrap' : '↩ Wrap'}</Text>
-                  </Button>
-                </Box>
-              ) : null,
-            )}
+                  `c${n}`,
+                ),
+              )}
+              {shown
+                ? bar('├─ ', '┤', <Box><Text color="subtle">{ran.end ? `output · ${ran.end}` : 'output'}</Text><Text>{' '}</Text></Box>, copyKey, body, run)
+                : bar('╰', '╯', null, copyKey, body, run, wrap)}
+            </Box>
+            {shown ? (
+              <Box flexDirection="column" hover={{ scope: outKey }}>
+                {(cmd && isWrapped ? output.flatMap(l => cutSpans(l, room - 4, SHOWN)) : output).map((l, n) =>
+                  side(edge, room, <Text wrap="truncate-end">{l.length ? l.map(s => { const t = Object.keys(s.paint).length ? <Text {...s.paint}>{s.text}</Text> : s.text; return s.href ? <Link href={s.href}>{t}</Link> : t }) : ' '}</Text>, `o${n}`),
+                )}
+                {bar('╰', '╯', null, live.has(block) ? null : outKey, ran.text, hide, wrap)}
+              </Box>
+            ) : null}
           </Box>
         )
         // A reply that opens with a block carries its bullet on the card, not on the next text.
         rows.push(isFirst ? <Box marginTop={1}><Text color="text">● </Text>{card}</Box> : <Box marginLeft={indent} marginTop={1}>{card}</Box>)
+        isFirst = false
+      } else if ('table' in p) {
+        // The chat has no sideways scroll, so long columns take the whole room, not margin's cap; columns stand 3 to 6 cells apart, the wider the chat the wider the gap.
+        const fit = { max: Infinity, gap: 3, gapMax: 6, bar: false, apart: true }
+        const isRule = (r: MdRow) => 'spans' in r && r.spans.length === 1 && /^[─┼]+$/.test(r.spans[0]!.text)
+        // Both forms keep 2 cells of lead. The stacked form keeps 2 on the right; a grid's lines start 1 cell in and end 1 past the content.
+        let grid = mdRows(alignNumeric(p.table), room - 3, fit)
+        let asGrid = grid.some(isRule)
+        if (!asGrid) {
+          grid = mdRows(alignNumeric(p.table), room - 4, fit)
+          asGrid = grid.some(isRule)
+        }
+        const gridWidth = Math.max(0, ...grid.map(r => ('spans' in r ? r.spans.reduce((n, s) => n + s.text.length, 0) : 0)))
+        const copyKey = `copy:table:${e.requestId}:${i}`
+        const lead = <Text>{'  '}</Text>
+        const edge = (text: string, color: string) => <Text color={color}>{text}</Text>
+        // A line inset 1 cell: the header line in promptBorder, the others in DIVIDER.
+        const divider = (key?: string, color = DIVIDER) => <Box key={key} paddingLeft={1}>{edge('─'.repeat(gridWidth + 2), color)}</Box>
+        // Copy sits in the bottom line: a reveal on the table's top row stays shown after the pointer leaves (tmux, 2.1.341).
+        // `─ ✓ Copied ─` takes 12 cells and the fill 1 more, so a line under 13 cells gets no Copy.
+        const bottom = gridWidth + 2 >= 13 ? (
+          <Box paddingLeft={1}>
+            <Box width={1} flexGrow={1} height={1} overflow="hidden">
+              {edge('─'.repeat(gridWidth + 2), DIVIDER)}
+            </Box>
+            <Box {...(copied.has(copyKey) ? { display: 'flex' } : { display: 'none', hover: { display: 'flex' } })}>
+              <Text>{' '}</Text>
+              {copyButton(copyKey, padTable(alignNumeric(p.table)))}
+              <Text>{' '}</Text>
+            </Box>
+            {edge('─', DIVIDER)}
+          </Box>
+        ) : divider()
+        // The terminal ignores mono, and Claude Code 2.1.326 refuses it there. Both forms keep a blank row above, as code cards do.
+        // Under a card or a table, 2: one row leaves their bottom edge looking like part of this table.
+        const prev = parts[i - 1]
+        const tableBox = (
+          <Box key={`table:${e.requestId}:${i}`} {...(e.surface === 'terminal' ? {} : { mono: true })} flexDirection="column" paddingTop={prev && ('code' in prev || 'table' in prev) ? 2 : 1} width={asGrid ? gridWidth + 3 : gridWidth + 4} {...(isFirst ? {} : { marginLeft: indent })}>
+            {grid.map((r, n) => {
+              if (!('spans' in r)) return null
+              if (asGrid && isRule(r)) return divider(undefined, 'promptBorder')
+              // The blank row `apart` leaves between body rows draws as a line.
+              if (asGrid && n > 1 && r.spans.every(sp => !sp.code && !sp.text.trim())) return divider(`div:${e.requestId}:${i}:${n}`)
+              // The stacked form's row line sits at the text, as wide as markdown.ts drew it.
+              if (!asGrid && r.line === 'row') return <Text key={`div:${e.requestId}:${i}:${n}`}>{lead}{edge('─'.repeat(r.spans.reduce((w, sp) => w + sp.text.length, 0)), DIVIDER)}</Text>
+              const pad = r.indent ? <Text>{' '.repeat(2 + r.indent)}</Text> : lead
+              const piece = (sp: (typeof r.spans)[number], k: number) => {
+                const link = sp.href ? (
+                  <Link href={sp.href}>
+                    <Text color={sp.code ? 'permission' : undefined} bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>{sp.text}</Text>
+                  </Link>
+                ) : null
+                if (link) return link
+                return sp.code ? (
+                  <Text color="permission" bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>{sp.text}</Text>
+                ) : (
+                  <Text bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>{sp.text}</Text>
+                )
+              }
+              return (
+                <Text>
+                  {pad}
+                  {r.spans.map(piece)}
+                </Text>
+              )
+            })}
+            {asGrid ? bottom : null}
+          </Box>
+        )
+        // A reply that opens with a table carries its bullet beside it, so no row text paints over the rail at column 0.
+        rows.push(isFirst ? <Box><Box marginTop={1}><Text color="text">● </Text></Box>{tableBox}</Box> : tableBox)
         isFirst = false
       } else {
         const drawn = await next({ ...e, props: { ...e.props, text: p.text, isFirstOfReply: isFirst } })

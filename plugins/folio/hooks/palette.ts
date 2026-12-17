@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 // Fixed accent colours; claudzilla.json's palette key overrides them. Copied byte for byte into margin, folio,
 // primer (each plugin is cached on its own).
 export const DEFAULTS = {
-  shared: { label: '#9d7cd8', faint: '#808080', idle: '#808080', action: '#7fd88f', dirty: '#f5a742', churn: '#7fd88f', muted: '#808286', lit: '#0f1c28', prompt: '#e0a878', flash: '#2f6b45' },
+  shared: { label: '#9d7cd8', faint: '#808080', idle: '#808080', action: '#7fd88f', dirty: '#f5a742', churn: '#7fd88f', muted: '#808286', lit: '#0f1c28', prompt: '#e0a878', flash: '#2f6b45', tableLine: '#263240' },
   hud: {
     rampLow: '#0e2042', rampHigh: '#a8d6ff', rampHot: '#ffaa5a', track: '#1e2a3a', note: '#404750', cwdLow: '#4a6b8a', cwdHigh: '#93b4e0',
     profile: '#5f9ea8', version: '#9d6554', divider: '#263240', sweep: '#ffecc8', model: '#7fb6d9', skill: '#93b4e0', thinking: '#a98fd9',
