@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { DESCRIBE, EXPERIMENTAL } from './settings-fixtures'
-import { onKey } from '../hooks/settings'
+import { bodyProps, draw, markStale, onKey } from '../hooks/settings'
 import { BAR_ROWS } from '../hooks/register'
 import Body from '../hooks/settings-body'
 import { rowsFrom } from '../hooks/settings-model'
@@ -495,4 +495,35 @@ test('with no CLAUDE_CONFIG_DIR the writes line says ~/.claude', async ($, on) =
   const ui = await mount($)
   await ui.resize({ columns: 100, rows: 40, in: 'settings-body' })
   expect(await writes(ui)).toBe('~/.claude/claudzilla.json')
+})
+
+// A draw that starts while another refreshes, as when Settings is picked from the chat (a tab change, an
+// open and a focus, each drawing): the engine keeps the props it was handed, so a later refresh must not write into them.
+test('a refresh never writes into rows an earlier draw handed out', async () => {
+  let armed = false
+  const eng: any = {
+    env: {
+      get: async (name: string) => {
+        if (name === 'HOME' && armed) {
+          armed = false
+          Object.freeze((await bodyProps(eng)).views)
+        }
+        return ({ CLAUDE_CONFIG_DIR: '/cfg', HOME: '/home/u' } as Record<string, string>)[name]
+      },
+    },
+    process: {
+      run: async (argv: string[]) =>
+        argv[0] === 'node' ? { exitCode: 0, stdout: JSON.stringify(argv[1]?.endsWith('rules-guard.mjs') ? DESCRIBE : EXPERIMENTAL), stderr: '' } : { exitCode: 1, stdout: '', stderr: '' },
+    },
+    fs: { read: async () => { throw new Error('ENOENT') }, exists: async () => false },
+    session: { cwd: async () => '' },
+    ui: { invalidate: () => undefined, toast: () => undefined },
+    clock: { after: () => undefined, now: async () => 0 },
+  }
+  const Client = () => null
+  await draw(eng, Client, 60, 30)
+  markStale()
+  armed = true
+  await draw(eng, Client, 60, 30)
+  expect(armed).toBe(false)
 })

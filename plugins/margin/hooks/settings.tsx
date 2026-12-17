@@ -52,14 +52,17 @@ async function readFiles($: EngineInterface): Promise<Files> {
   return { layers, texts, paths }
 }
 
+// Built aside and swapped in whole: a draw during the awaits hands `views` to the engine, which freezes it.
 async function refresh($: EngineInterface) {
-  files = await readFiles($)
-  views = {}
+  const read = await readFiles($)
+  const next: Record<string, View> = {}
   for (const row of rows) {
-    const { value, from } = resolve(row, files.layers)
+    const { value, from } = resolve(row, read.layers)
     const target = targetFor(row, from)
-    views[row.path] = { value, from, start: start[row.path] ?? value, writes: await display($, target), link: files.paths[target] ? href(files.paths[target], lineOf(files.texts[target], row.path)) : '' }
+    next[row.path] = { value, from, start: start[row.path] ?? value, writes: await display($, target), link: read.paths[target] ? href(read.paths[target], lineOf(read.texts[target], row.path)) : '' }
   }
+  files = read
+  views = next
 }
 
 // The clone root is three levels above the linked rules-guard.mjs: hooks, claude, root.
