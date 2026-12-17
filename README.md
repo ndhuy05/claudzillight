@@ -9,10 +9,10 @@ My customizations on top of [claudzilla](https://github.com/HT0710/claudzilla). 
 | Theme | OpenCode colours (`theme.json`, installed as `custom:claudzillight`) |
 | Palette | OpenCode accents for the plugins (`claudzilla.json`, merged into `~/.claude/claudzilla.json`) |
 | Status line | `statusline/hud-data.mjs` and `statusline/hud-filter.pl`: compact layout, gray path, white model, amber effort, no email or session name |
-| margin | Own copy: tabs across the top in a two-row underline bar (Overview, History, Git, Settings), a Settings tab in place of the chamberlain pane, Material Design icons, History without slash commands; no Explorer, Worlds, Guide or Usage tab |
+| margin | Own copy: tabs across the top in a two-row underline bar (Overview, History, Git, Notes, Memory, Settings), a Settings tab in place of the chamberlain pane, Material Design icons, History without slash commands; no Explorer, Worlds, Guide or Usage tab |
 | folio | Own copy: no prompt cards, so Claude Code's own message shows |
 | claudzilla parts left out | hud, margin, folio and chamberlain (replaced here), ballot and herald (dropped) |
-| Keys | alt+o, alt+h, alt+g and alt+s open the margin tabs, set in the Global block so claudzilla keeps them |
+| Keys | alt+o, alt+h, alt+g, alt+n, alt+m and alt+s open the margin tabs, set in the Global block so claudzilla keeps them |
 
 claudzilla saves the left-out parts in `~/.claude/claudzilla.json` (`install.skip`), so its auto-update and its doctor leave them out too.
 
@@ -32,7 +32,7 @@ Commit a change here, then run `install.sh` again: margin and folio install from
 ## Updates
 
 - **claudzilla:** its auto-update runs as before. Nothing here edits its clone, so no update is skipped.
-- **margin and folio:** these are frozen copies taken from claudzilla 1.11.1. Upstream fixes to those two plugins do not arrive on their own; port them by hand when you want them.
+- **margin and folio:** these are frozen copies merged with claudzilla 1.12.0. Upstream fixes to those two plugins do not arrive on their own; merge them in with a 3-way merge from the last merged claudzilla tag.
 
 ## Undo
 
