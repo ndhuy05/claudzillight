@@ -1029,6 +1029,31 @@ test('a shown icon pane opens its tab in the margin and brings the margin back t
   expect(await margin.find({ type: 'Text', text: /CONTEXT/ })).toBeDefined()
 })
 
+test('an icon pane in front of a margin waiting for room is no click: nothing closes or opens', async ($, on) => {
+  noHistory(on, null)
+  const clock = mock.clock(on)
+  const calls: string[] = []
+  on('ui.panes', () => ({ value: [{ id: 'margin-usage', isShown: true, isPlaced: true }, { id: 'margin', isShown: false, isPlaced: false }] }) as any)
+  on('ui.close', (_, e: any) => (calls.push(`close ${e.id}`), { value: undefined }) as any)
+  on('ui.open', (_, e: any) => (calls.push(`open ${e.id}`), { value: { isPlaced: true } }) as any)
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
+  await clock.advance(0)
+  expect(calls).toEqual([])
+})
+
+test('a click on the Settings icon while Settings shows brings the margin back with the keys', async ($, on) => {
+  noHistory(on, null)
+  const clock = mock.clock(on)
+  const opens: unknown[] = []
+  on('ui.panes', () => ({ value: [{ id: 'margin-settings', isShown: true, isPlaced: true }, { id: 'margin', isShown: false, isPlaced: true }] }) as any)
+  on('ui.close', () => ({ value: undefined }) as any)
+  on('ui.open', (_, e: any) => (e.id === 'margin' && opens.push(e.focus), { value: { isPlaced: true } }) as any)
+  shownTab(on, 'Settings')
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-settings' })
+  await clock.advance(0)
+  expect(opens[0]).toBe(true)
+})
+
 test('a tab picked just before the icon pane is noticed stays: the margin comes to the front on it', async ($, on) => {
   noHistory(on, null)
   const clock = mock.clock(on)

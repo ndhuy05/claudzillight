@@ -1041,15 +1041,18 @@ const iconPane = async ($: EngineInterface) => {
   if (now - frontedAt < (fronting ? 3000 : 1500)) return
   const panes = await $.ui.panes().catch(() => [])
   const shown = ICON_PANES.find(({ id }) => panes.find(pane => pane.id === id)?.isShown)
-  if (!shown || !panes.some(pane => pane.id === PANE)) return
+  // A margin waiting for room is not shown: an icon pane in front of it is not a click.
+  if (!shown || !panes.some(pane => pane.id === PANE && pane.isPlaced)) return
   fronting = true
   frontedAt = now
   try {
     await closePane($).catch(() => undefined)
     for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
     await openIcons(args => $.ui.open(args))
-    await $.ui.open(await paneArgs($)).catch(() => undefined)
-    if (pickedAt < now - 500) await pick($, shown.tab)
+    const picking = pickedAt < now - 500
+    // The Settings tab takes the keys; pick skips its own reopen with focus when Settings already shows.
+    await $.ui.open(await paneArgs($, (picking ? shown.tab : await read($, tab)) === 'Settings')).catch(() => undefined)
+    if (picking) await pick($, shown.tab)
   } finally {
     fronting = false
   }
@@ -1297,8 +1300,9 @@ export const register: Register = (on, options) => {
     await Promise.all(notes.slice(0, -MID_TURN_SESSIONS).map(key => $.store.delete(key).catch(() => undefined)))
     if (isIntentOn) await $.tool.register(INTENT_SPEC).catch(() => undefined)
     // Opens as the last session left it; never asked yet, open. Below 144 columns (110 once asked) it waits for room.
+    // Read here as well, so the icon titles show() opens later know the glyphs.
+    await basicGlyphs($)
     if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) {
-      await basicGlyphs($)
       await openIcons(args => $.ui.open(args))
       await $.ui.open(await paneArgs($)).catch(() => undefined)
     }
