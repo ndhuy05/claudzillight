@@ -1013,8 +1013,9 @@ const pick = async ($: EngineInterface, next: Tab, raise = true) => {
   Object.assign(host, panes.some(pane => pane.id === hostOf(next).id) ? hostOf(next) : hostOf(BAR[0]!))
   if (next === 'Settings') markStale()
   if (next === 'Usage') void readUsage($)
-  // Settings takes the keys even from a click on its engine tab.
-  if (raise || next === 'Settings') await raiseHost($, next, panes)
+  // A click on an icon's engine tab leaves the keys where they are: a pane holding them can only be left by reopening
+  // every pane, which blinks.
+  if (raise) await raiseHost($, next, panes)
   // Off Settings in the margin, a reopen without focus gives the keys back.
   if (was === 'Settings' && next !== 'Settings' && host.id === PANE && panes.some(pane => pane.id === PANE && pane.isPlaced)) await $.ui.open(await paneArgs($)).catch(() => undefined)
   if (next === 'Overview' && overviewStale && (await isPlaced($))) $.clock.after(0, () => readOverview($))

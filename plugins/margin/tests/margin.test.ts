@@ -1046,6 +1046,15 @@ test('a click on an icon pane makes its tab the open one there, and nothing clos
   expect(await shownTabIs($)).toBe('Usage')
 })
 
+test('a click on the Settings icon leaves the keys where they are: nothing opens with focus', async ($, on) => {
+  noHistory(on, null)
+  const clock = mock.clock(on)
+  const calls = paneCalls(on, [{ id: 'margin-memory', isShown: false }, { id: 'margin-usage', isShown: false }, { id: 'margin-settings', isShown: true }, { id: 'margin', isShown: false }])
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-settings' })
+  await clock.advance(0)
+  expect(calls).toEqual([])
+})
+
 test('a bar tab pressed in an icon pane that holds the keys brings the margin back by reopening every pane, the margin last', async ($, on) => {
   noHistory(on, null)
   mock.clock(on)
