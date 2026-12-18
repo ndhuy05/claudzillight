@@ -1022,7 +1022,7 @@ const shownTabIs = async ($: Parameters<TestBody>[0], margin?: Awaited<ReturnTyp
 }
 // Pane calls, as `close <id>` and `open <id>`, with the panes the engine reports. `raises`: an open with focus
 // shows that pane, as the engine does while the prompt has the keys.
-const paneCalls = (on: Parameters<TestBody>[1], panes: { id: string; isShown: boolean }[], raises = false) => {
+const paneCalls = (on: Parameters<TestBody>[1], panes: { id: string; isShown: boolean; isFocused?: boolean }[], raises = false) => {
   const calls: string[] = []
   on('ui.panes', () => ({ value: panes.map(pane => ({ ...pane, isPlaced: true })) }) as any)
   on('ui.close', (_, e: any) => (calls.push(`close ${e.id}`), { value: undefined }) as any)
@@ -1058,10 +1058,10 @@ test('a click on the Settings icon leaves the keys where they are: nothing opens
 test('a bar tab pressed in an icon pane that holds the keys brings the margin back by reopening every pane, the margin last', async ($, on) => {
   noHistory(on, null)
   mock.clock(on)
-  const calls = paneCalls(on, usageInFront())
+  const calls = paneCalls(on, usageInFront().map(pane => (pane.isShown ? { ...pane, isFocused: true } : pane)))
   const usage = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
   await usage.press({ key: 'History' })
-  expect(calls).toEqual(['open margin focus', 'close margin', 'close margin-memory', 'close margin-usage', 'close margin-settings', 'open margin-memory', 'open margin-usage', 'open margin-settings', 'open margin'])
+  expect(calls).toEqual(['close margin', 'close margin-memory', 'close margin-usage', 'close margin-settings', 'open margin-memory', 'open margin-usage', 'open margin-settings', 'open margin'])
   expect(await shownTabIs($)).toBe('History')
 })
 

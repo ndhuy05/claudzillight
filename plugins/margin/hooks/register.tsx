@@ -1066,10 +1066,12 @@ const raiseHost = async ($: EngineInterface, next: Tab, panes: UiPane[]) => {
     if (pane && (!pane.isShown || next === 'Settings')) await $.ui.open({ ...paneBase, ...to, focus: true }).catch(() => undefined)
     // Settings in the margin takes the keys there.
     else if (!pane && next === 'Settings') await $.ui.open(await paneArgs($, true)).catch(() => undefined)
-  } else if (ICON_PANES.some(({ id }) => panes.find(one => one.id === id)?.isShown)) {
-    // A raise in place unless the icon pane holds the keys; only then every pane reopens, which blinks.
-    await $.ui.open(await paneArgs($, true)).catch(() => undefined)
-    if (!(await $.ui.panes().catch(() => [])).find(one => one.id === PANE)?.isShown) await front($)
+  } else {
+    const shown = panes.find(one => one.id !== PANE && one.isShown && ICON_PANES.some(({ id }) => id === one.id))
+    // A raise in place, unless the icon pane holds the keys: only then every pane reopens, which blinks. Read before
+    // the raise: a read just after it may not show it yet.
+    if (shown?.isFocused) await front($)
+    else if (shown) await $.ui.open(await paneArgs($, true)).catch(() => undefined)
   }
 }
 // A click on an icon pane's engine tab shows that pane: its tab becomes the open one. Run by a timer, as a pane
