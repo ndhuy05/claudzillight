@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import { DIM, HUD, PAD, clock, cues, dayName, emptyNote, fit, zoneWindow } from './kit'
+import { DIM, HUD, PAD, basicGlyphs, clock, cues, dayName, emptyNote, fit, nf, zoneWindow } from './kit'
 import type { Prompt, TabCtx, TabDraw } from './kit'
 
 const historyTop = atom({ plugin: 'margin', key: 'historyTop' } as const, 0)
@@ -63,6 +63,7 @@ const hideCommands = ({ prompts, rows }: Pick<HistoryReads, 'prompts' | 'rows'>,
 
 export async function draw($: EngineInterface, ctx: HistoryCtx): Promise<TabDraw> {
   const { Box, Button, Text } = ctx.el
+  await basicGlyphs($)
   const { props, flat, isCommand, rowIds, awaited, shown } = ctx
   const { all: every, drawnOnly, commands, ...got } = await ctx.reads()
   const all = every.filter(prompt => !isCommand(prompt))
@@ -120,7 +121,7 @@ export async function draw($: EngineInterface, ctx: HistoryCtx): Promise<TabDraw
     { day: false, node: (
     <Box>
       <Button key={`reuse:${i}`} plain onPress={() => ctx.reuse(prompt.display)}>
-        <Text color={HUD.idle}>↻ </Text>
+        <Text color={HUD.idle}>{`${nf(0xeb37, '↻')} `}</Text>
       </Button>
       <Button key={`jump:${i}`} plain onPress={() => (rows[i]?.isLive ? ctx.jump(prompt) : $.ui.toast(GONE))}>
         <Text color={HUD.faint}>{clock(prompt.timestamp)}  </Text>
@@ -171,7 +172,7 @@ export async function draw($: EngineInterface, ctx: HistoryCtx): Promise<TabDraw
             <Text color={HUD.faint}>What you've asked Claude.</Text>,
             <Box>
               <Text color={HUD.faint}>Click to jump, </Text>
-              <Text color={HUD.idle}>↻</Text>
+              <Text color={HUD.idle}>{nf(0xeb37, '↻')}</Text>
               <Text color={HUD.faint}> to reuse.</Text>
             </Box>,
           )}
