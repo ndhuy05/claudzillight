@@ -635,8 +635,6 @@ async function shell($: EngineInterface, cmd: string, block: string) {
 // A card in `unsure` reads the transcript again this often, for up to 2 s; a preview's row never appears.
 const RESCAN_MS = 100
 const RESCANS = 20
-// A switch of transcript reaches the band 3 to 5 ms after the new view's first rows are placed (live probe, 2026-12-14).
-const SWITCH_MS = 50
 // A press shows the agent's transcript, as its row in margin's PLAN does.
 const viewAgent = async ($: EngineInterface, agentId: string) => {
   const shown = await $.ui.view({ agentId }).catch(() => undefined)
@@ -784,13 +782,11 @@ export const register: Register = on => {
     running = false
     idle = undefined
     resumed = undefined
-    turnAbove = undefined
-    switching.length = 0
     current = undefined
     // A resume can keep the chat on screen with its row ids: those rows redraw only after the next prompt's card, so
     // placed again they would take its join. The rows of another chat place themselves as they draw.
     if (e.reason !== 'resume') {
-      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, promptReply, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, replyOf, breaks, turnLines, turnForks]) rows.clear()
+      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, promptReply, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, breaks]) rows.clear()
       redrawAll = () => {}
       corners.clear()
       section = { open: false, n: 0 }
@@ -875,9 +871,8 @@ export const register: Register = on => {
   const joinRow = new Map<string, string>()
   // Prompt id to the reply text drawn right after it.
   const promptReply = new Map<string, string>()
-  // Placed AssistantMessage rows, and each reply's row count `of` by id and width.
+  // Placed AssistantMessage rows.
   const replies = new Set<string>()
-  const replyOf = new Map<string, number>()
   // Which row joins each prompt card to the rail, and the corner the card drew, so a card left unjoined can be traced back.
   const joinTraced = new Set<string>()
   const joinNote = (step: string, prompt: string, data: { row?: string; joinRow?: string } & Record<string, unknown>) => {
@@ -901,10 +896,6 @@ export const register: Register = on => {
   let prevRow: string | undefined
   // The first row drawn after a reload or resume: nothing records the row above it, but the rail runs through the gap.
   let reopenedAt: string | undefined
-  // The turn line drawn since the last placed row, and the turn lines a framed row hangs right below: their corner forks.
-  let turnAbove: string | undefined
-  const turnLines = new Set<string>()
-  const turnForks = new Set<string>()
   let redrawAll = () => {}
   const frameOf = (id: string) => frames.get(id) ?? runs.get(id)?.frame
   // Each member's latest props, by tool_use_id, and the row that draws it: the fold's calls come from here.
@@ -922,18 +913,6 @@ export const register: Register = on => {
   }
   const holdsLive = (run: Run) => run.order.some(id => seen.has(id))
   let shownView: string | undefined
-  // Rows placed in the last SWITCH_MS, by the view folio held then: a switch's band settles them as the new view's.
-  const switching: { took?: string; finish: boolean; inAgent: boolean }[] = []
-  // A row takes the turn line's mark only in the main view: an agent's view is another transcript.
-  const takeTurn = (finish: boolean, after: (ms: number, f: () => void) => void) => {
-    const inAgent = shownView !== undefined
-    const took = inAgent ? undefined : turnAbove
-    if (!inAgent) turnAbove = undefined
-    const row = { took, finish, inAgent }
-    switching.push(row)
-    after(SWITCH_MS, () => { const i = switching.indexOf(row); if (i >= 0) switching.splice(i, 1) })
-    return took
-  }
   // Running rows drawn since the last blink: one timer for all, which stops once a blink finds none.
   const blinking = new Set<string>()
   let blink: Timer | undefined
@@ -1292,7 +1271,7 @@ export const register: Register = on => {
   // A group folds into a row of its own, like a run of edits; a click opens a tree of its calls.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     await reopen(e, () => $.session.messages({ last: 1 }))
-    place(() => $.ui.invalidate('ui.render'), (ms, f) => void $.clock.after(ms, f), e)
+    place(() => $.ui.invalidate('ui.render'), e)
     const native = await next(e)
     const { calls, isActive, isExpanded } = e.props
     // Off the fullscreen layout a printed row cannot change: a live header would stay Running.
@@ -1437,23 +1416,6 @@ export const register: Register = on => {
     const view = e.props.view.agentId
     if (view !== shownView) {
       current = undefined
-      // The rows placed just before the switch drew in the new view: what they did to the old view's turn line is undone.
-      const moved = switching.filter(r => r.inAgent === (view === undefined))
-      switching.length = 0
-      const taker = moved.find(r => r.took)
-      const took = taker?.took
-      if (view !== undefined && took) {
-        turnAbove = took
-        // A turn line arms once, so a fork on it came from this row.
-        if (taker.finish && turnForks.delete(took)) $.ui.invalidate('ui.render')
-      } else if (view === undefined && moved.length && turnAbove) {
-        if (moved[0].finish) {
-          if (turnForks.size > 500) turnForks.clear()
-          turnForks.add(turnAbove)
-          $.ui.invalidate('ui.render')
-        }
-        turnAbove = undefined
-      }
     }
     shownView = view
 
@@ -1493,7 +1455,7 @@ export const register: Register = on => {
   const forkLast = (redraw: () => void, last = lastRow) => {
     if (last && corners.has(last) && frameOf(last)?.n === section.n) redraw()
   }
-  const place = (redraw: () => void, after: (ms: number, f: () => void) => void, e: any, fresh = false) => {
+  const place = (redraw: () => void, e: any, fresh = false) => {
     const isHidden = (e.component === 'ToolUse' && (e.props.tool === INTENT_TOOL || HIDDEN_TOOLS.has(e.props.tool)))
       || (e.component === 'ToolGroup' && e.props.calls.length > 0 && e.props.calls.every((c: ToolGroupCall) => c.tool === INTENT_TOOL || HIDDEN_TOOLS.has(c.tool)))
     // The engine's stand-in row is swapped for the real one, which places itself: after a reload it can draw between two rows.
@@ -1504,7 +1466,6 @@ export const register: Register = on => {
       return
     }
     placed.add(e.requestId)
-    const turn = takeTurn(isNotice(e), after)
     if (e.component === 'AssistantMessage') {
       if (replies.size > 500) replies.clear()
       replies.add(e.requestId)
@@ -1644,13 +1605,6 @@ export const register: Register = on => {
       while (card && waiting(card)) card = displaced.get(card)
       if (card && prompts.has(card)) { promptBefore.set(e.requestId, card); joinNote('take', card, { row: e.requestId, frame: !!frame?.open, ...(card !== lastRow && { past: lastRow }) }) }
       forkLast(redraw, card)
-      // Only a notification lands below a turn line: any other row placed now is an old one, first drawn on a scroll up.
-      // shortcut: an old notification first drawn that way forks it too; needs an engine signal for an old row.
-      if (turn && frame?.open && isNotice(e) && !turnForks.has(turn)) {
-        if (turnForks.size > 500) turnForks.clear()
-        turnForks.add(turn)
-        redraw()
-      }
       if (frame) frames.set(e.requestId, frame)
       const above = cardAbove()
       if (above) above.next = e.requestId
@@ -1820,19 +1774,10 @@ export const register: Register = on => {
     joinTraced.add(key)
     t.event('folio.hookrows', data)
   }
-  // The turn's closing line becomes the reply rail's corner; its ctrl+o and windowed forms stay the engine's.
+  // The turn's closing line, with no rail lines; its ctrl+o and windowed forms stay the engine's.
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
     // The same wait as folio's own rows, so after a reload the rows above it are placed in the same burst.
     await reopen(e, () => $.session.messages({ last: 1 }))
-    // Taken on the first draw in any form: a waiting line turns final after the row below it is placed.
-    if (e.surface === 'terminal' && e.viewport?.isFullscreen && !e.props.isExpanded && !turnLines.has(e.requestId)) {
-      if (turnLines.size > 500) turnLines.clear()
-      turnLines.add(e.requestId)
-      // Armed a beat later, and only if no row was placed meanwhile: in a reload pass the rows above it may place after its draw.
-      const before = prevRow
-      const turn = e.requestId
-      void $.clock.after(0, () => { if (prevRow === before) turnAbove = turn })
-    }
     const line = await next(e)
     if (e.surface !== 'terminal' || !e.viewport?.isFullscreen || e.props.isExpanded) return line
     const wait = e.props.waitingFor
@@ -1840,12 +1785,10 @@ export const register: Register = on => {
       const counts = ([[wait.agents.length, 'agent'], [wait.workflows, 'workflow']] as const).filter(([n]) => n > 0)
       if (!counts.length) return line
       const { Box, Text } = $.ui.resolve(e)
-      // A corner until a done row of what it waits on lands below it, then a fork.
       return (
         <Box flexDirection="column">
-          <Text color="promptBorder">│</Text>
+          <Text> </Text>
           <Box>
-            <Text color="promptBorder">{turnForks.has(e.requestId) ? '├┄' : '╰┄'}</Text>
             <Text color="claude">◌</Text>
             <Text color="inactive"> Waiting on </Text>
             {counts.flatMap(([n, noun], i) => [
@@ -1853,10 +1796,6 @@ export const register: Register = on => {
               <Text color="claude" bold>{String(n)}</Text>,
               <Text color="inactive">{` ${noun}${n === 1 ? '' : 's'}`}</Text>,
             ])}
-            <Text>{' '}</Text>
-            <Box width={1} flexGrow={1} height={1} overflow="hidden">
-              <Text color="promptBorder">{'┄'.repeat(400)}</Text>
-            </Box>
           </Box>
         </Box>
       )
@@ -1896,17 +1835,14 @@ export const register: Register = on => {
     // The turn's last reply block joins this group, so a pointer on the text Copy takes shows it.
     const group = `turn:${id.slice(0, ID_PREFIX)}`
     const { Box, Text, Button } = $.ui.resolve(e)
-    // The │ row stands where the engine leaves its blank row, so the corner meets the rail.
+    // The blank row stands where the engine leaves its own.
     return (
       <Box flexDirection="column" hover={{ scope: group }}>
-        <Text color="promptBorder">│</Text>
+        <Text> </Text>
         <Box>
-          <Text color="promptBorder">{turnForks.has(id) ? '├─ ' : '╰─ '}</Text>
           {/* shortcut: the props carry no budget or hidden-messages count, so a line showing them loses them; keep the engine's line once one shows. */}
           <Text color="inactive">{`✻ ${e.props.word} for ${durationText(e.props.durationMs)}${done ? ` · done ${done}` : ''} `}</Text>
-          <Box width={1} flexGrow={1} height={1} overflow="hidden">
-            <Text color="promptBorder">{'─'.repeat(400)}</Text>
-          </Box>
+          <Box width={1} flexGrow={1} height={1} />
           {answer && (
             <Box {...(isCopied ? { display: 'flex' } : { display: 'none', hover: { display: 'flex', scope: group } })}>
               <Text>{' '}</Text>
@@ -1914,7 +1850,6 @@ export const register: Register = on => {
                 <Text color={isCopied ? 'success' : 'text'}>{isCopied ? '✓ Copied' : '⧉ Copy'}</Text>
               </Button>
               <Text> </Text>
-              <Text color="promptBorder">─</Text>
             </Box>
           )}
         </Box>
@@ -1927,7 +1862,6 @@ export const register: Register = on => {
     if (e.surface === 'terminal' && !breaks.has(e.requestId)) {
       breaks.add(e.requestId)
       prevRow = e.requestId
-      takeTurn(false, (ms, f) => void $.clock.after(ms, f))
     }
     return next(e)
   })
@@ -1956,7 +1890,7 @@ export const register: Register = on => {
     const messages = () => $.session.messages({ last: 1 })
     await reopen(e, messages)
     // Folio draws a shell finish row only for a launch it saw live, so its first draw is new.
-    place(redraw, (ms, f) => void $.clock.after(ms, f), e, e.component === 'UserMessage' && !placed.has(e.requestId) && isShellFinish(e))
+    place(redraw, e, e.component === 'UserMessage' && !placed.has(e.requestId) && isShellFinish(e))
     // A group grows as calls join it, so its calls are read on every draw.
     if (e.component === 'ToolGroup' && placed.has(e.requestId)) callIds.set(e.requestId, e.props.calls.map((c: ToolGroupCall) => c.tool_use_id).filter(Boolean))
     const agent = e.component === 'ToolUse' && e.props.tool === 'Agent' ? agents.get(e.requestId) : undefined
@@ -1974,39 +1908,9 @@ export const register: Register = on => {
         }
       })
     }
-    let hooked = await next(e)
-    // The rail needs the reply's own row count for this width: onScreen is null while it is off screen.
-    const isReply = e.component === 'AssistantMessage' && e.surface === 'terminal' && !!e.viewport?.isFullscreen && !!e.props.isFirstOfReply
-    const prompt = e.component === 'AssistantMessage' && e.surface === 'terminal' && e.viewport?.isFullscreen ? [...promptReply].find(([, r]) => r === e.requestId)?.[0] : undefined
-    if (isReply && e.props.onScreen && typeof e.props.onScreen === 'object') {
-      if (replyOf.size > 500) replyOf.clear()
-      replyOf.set(`${e.requestId}:${e.viewport?.columns}`, e.props.onScreen.of)
-    }
+    const hooked = await next(e)
     // A group's own hook drops this row: the group's reach goes on outside it.
     const { lines: above, stop } = e.component === 'ToolGroup' ? { lines: 0, stop: false } : hookRowsAbove(e, (f, offset, length) => $.fs.read(f, { offset, length }) as Promise<string>, () => $.ui.invalidate('ui.render'), (ms, f) => void $.clock.after(ms, f))
-    // The reply right after an image prompt reaches up over the engine's image rows, as the first framed row does.
-    const imgs = prompt ? promptHeight(prompt, e.viewport?.columns ?? 80) : 0
-    const known = replyOf.get(`${e.requestId}:${e.viewport?.columns}`)
-    if (isReply && known !== undefined) {
-      const prev = rowBefore.get(e.requestId)
-      const isOpen = !!prev && (!!frameOf(prev)?.open || !!callIds.get(prev)?.some(id => frameOf(id)?.open))
-      const hasGap = (prompt && !/^\/[\w:-]+(\s|$)/.test(prompts.get(prompt) ?? '')) || isOpen || e.requestId === reopenedAt || (!!prev && replies.has(prev))
-      const parts = split(e.props.text)
-      const lead = Math.max(0, parts.findIndex(x => !('rule' in x)))
-      // The engine's ● paints over the rail's row, so one top anchor fits views with and without the blank row above it.
-      // `of` is the reply's own rows; reach rows sit outside it.
-      const top = hasGap ? 0 : 2 * lead + 1
-      const n = known - top
-      if (n >= 1) {
-        const { Box, Text } = $.ui.resolve(e)
-        hooked = (
-          <Box flexDirection="column">
-            <Box flexDirection="column" width={1} height={n} marginTop={top} marginBottom={-(top + n)}>{Array.from({ length: n }, () => <Text color="promptBorder">│</Text>)}</Box>
-            {hooked}
-          </Box>
-        )
-      }
-    }
     let out = above ? reachOver($.ui.resolve(e), hooked, above, stop) : hooked
     // The engine leaves one blank line above a reply; under a break row it gets two, as above a prompt.
     if (e.component === 'AssistantMessage' && breaks.has(rowBefore.get(e.requestId) ?? '')) {
@@ -2019,15 +1923,7 @@ export const register: Register = on => {
       const { Box } = $.ui.resolve(e)
       out = <Box flexDirection="column" hover={{ scope: `turn:${turn}` }}>{out}</Box>
     }
-    if (!imgs) return out
-    joinNote('reply', prompt!, { row: e.requestId, imgs })
-    const { Box, Text } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column" marginTop={-imgs}>
-        {Array.from({ length: imgs }, () => <Text color="promptBorder">│</Text>)}
-        {out}
-      </Box>
-    )
+    return out
   })
 
   // Each hook runs next even when dropping it: margin tracks the row in view on this chain.

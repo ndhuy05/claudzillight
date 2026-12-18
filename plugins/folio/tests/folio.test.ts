@@ -4092,16 +4092,6 @@ test('a second framed row after an image prompt is unchanged', async ($, on) => 
   expect(await gaps(second)).toEqual({ marginTop: undefined, gaps: 0 })
 })
 
-test('a split reply and a reply whose text comes late draw the │ line once', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  await prompt($, 'look [Image #2]')
-  const empty = await said($, 'a0', '')
-  await empty.unmount()
-  const reply = await said($, 'a1', '━━━━\n\n**TL;DR** x\n\n──\n\nmore')
-  expect(await replyGaps(reply)).toEqual({ marginTop: -1, bars: 1 })
-})
-
 test('a group the engine re-keys keeps the image overlay', async ($, on) => {
   native(on)
   nativePrompt(on)
@@ -4172,75 +4162,6 @@ for (const [from, to, oldHeight, newHeight] of [[100, 66, 3, 5], [66, 100, 5, 3]
   })
 }
 
-for (const [text, want] of [['look [Image #2]', [{ step: 'reply', prompt: 'p1', row: 'a1', imgs: 1 }]], ['hi', []]] as const) {
-  test(`a reply after "${text}" traces ${want.length ? 'its join' : 'no reply join'}`, async ($, on) => {
-    native(on)
-    nativePrompt(on)
-    on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-    on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
-    const rows = sink(on, 'folio')
-    await prompt($, text)
-    await said($, 'a1')
-    await $.session.end({ reason: 'other' })
-    expect(rows().filter(r => r.event === 'folio.join' && r.data.step === 'reply').map(r => r.data)).toEqual(want)
-  })
-}
-
-const replyGaps = async (reply: any) => {
-  const root = await reply.find({ type: 'Box' })
-  return { marginTop: root.props.marginTop, bars: root.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length }
-}
-for (const [name, text, top, bars] of [
-  ['the reply after a one-image prompt paints │ over the image row', 'look [Image #2]', -1, 1],
-  ['two images: the reply paints over both', 'a [Image #1] [Image #2]', -2, 2],
-  ['a reply after a plain prompt is unchanged', 'hi', undefined, 0],
-] as const) {
-  test(name, async ($, on) => {
-    native(on)
-    nativePrompt(on)
-    on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-    await prompt($, text)
-    const reply = await said($, 'a1')
-    const root = await reply.find({ type: 'Box' }).catch(() => undefined)
-    if (!bars) expect(root === undefined || (await replyGaps(reply)).bars === 0).toBe(true)
-    else expect(await replyGaps(reply)).toEqual({ marginTop: top, bars })
-  })
-}
-
-const onScreenReply = ($: any, id: string) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: id,
-  props: { text: 'done', isFirstOfReply: true, onScreen: { first: 0, last: 1, of: 2 } }, viewport: VIEW })
-// The rail is one width-1 Box that nets 0 rows: height n, marginTop top, marginBottom -(top + n).
-const railBox = async (ui: any) => {
-  const b = (await ui.findAll({ type: 'Box' })).find((x: any) => x.props.width === 1 && x.props.marginTop !== undefined)
-  if (!b) return undefined
-  const { height, marginTop: top, marginBottom, flexDirection } = b.props
-  expect(flexDirection).toBe('column')
-  expect(marginBottom).toBe(-(top + height))
-  expect(b.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length).toBe(height)
-  return { n: height as number, top: top as number }
-}
-const barsIn = async (ui: any, w?: number) => {
-  const boxes = await ui.findAll({ type: 'Box' })
-  return boxes.filter((b: any) => w === undefined || b.props.width === w)
-    .reduce((n: number, b: any) => n + b.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length, 0)
-}
-for (const [name, want, setup] of [
-  ['a card above', 1, async ($: any) => { await prompt($, 'hi') }],
-  ['an open tool row above', 1, async ($: any) => { await prompt($, 'hi'); await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1') }],
-  ['a reply above', 1, async ($: any) => { await said($, 'a1') }],
-  ['nothing above', 0, async () => {}],
-  ['a slash command above', 0, async ($: any) => { await prompt($, '/foo') }],
-] as const) {
-  test(`the gap row above a reply draws │ for ${name}: ${want}`, async ($, on) => {
-    native(on)
-    nativePrompt(on)
-    on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-    await setup($, on)
-    const ui = await onScreenReply($, name === 'a reply above' ? 'a2' : 'm1')
-    expect((await railBox(ui))?.top).toBe(want ? 0 : 1)
-  })
-}
-
 const monitorInput = { input: { description: 'CI checks', command: 'gh pr checks' } }
 const monitorResult = ($: any, viewport: object = VIEW) =>
   $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'ToolResult', requestId: 'm1',
@@ -4299,16 +4220,6 @@ for (const [name, task] of [
   })
 }
 
-test('the gap row above a reply draws │ for a Monitor event above', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  await prompt($, 'hi')
-  await said($, 'a1')
-  await monitorEvent($)
-  expect((await railBox(await onScreenReply($, 'a2')))?.top).toBe(0)
-})
-
 test('Monitor rows off the fullscreen layout stay native', async ($, on) => {
   native(on)
   nativePrompt(on)
@@ -4317,49 +4228,8 @@ test('Monitor rows off the fullscreen layout stay native', async ($, on) => {
   for (const row of rows) expect(await row.find({ type: 'Box' }).catch(() => undefined)).toBeUndefined()
 })
 
-test('after a reload, the gap row above a reply that is the first row drawn draws │', async ($, on) => {
-  native(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  on('session.messages', () => ({ value: [{ role: 'user', text: 'hi' }] }) as any)
-  expect((await railBox(await onScreenReply($, 'm1')))?.top).toBe(0)
-})
-
-test('the gap row above a reply draws │ for a finish row above: 1', async ($, on) => {
-  finished(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  on('tool.call', () => ({ result: { stdout: '', stderr: '' } }) as any)
-  await $.tool.call({ tool: 'Bash', tool_use_id: 's1', command: 'sleep 1', run_in_background: true } as any)
-  await prompt($, 'hi')
-  await finishRow($, 's1', { status: 'completed', durationMs: 1000 })
-  expect((await railBox(await onScreenReply($, 'm1')))?.top).toBe(0)
-})
-
-test('a placeholder row placed before a reply leaves its gap rail on the row above', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  await prompt($, 'hi')
-  await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
-  // After a reload the engine's stand-in row for the typed command can draw before the reply above it.
-  await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'placeholder',
-    props: { text: '/reload-plugins', origin: { kind: 'composer' } }, viewport: VIEW })
-  const ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: 'm1',
-    props: { text: `${'━'.repeat(20)}\n\n**TL;DR:** done`, isFirstOfReply: true, onScreen: { first: 0, last: 5, of: 6 } }, viewport: VIEW })
-  expect((await railBox(ui))?.top).toBe(0)
-})
-
-test('a reply with no known row count draws no gap rail', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  await prompt($, 'hi')
-  expect(await barsIn(await said($, 'a1'))).toBe(0)
-})
-
 const replyAt = ($: any, id: string, onScreen: any, columns = 80, props: any = {}) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: id,
   props: { text: 'done', isFirstOfReply: true, onScreen, ...props }, viewport: { ...VIEW, columns } })
-const below = async (ui: any) => (await railBox(ui))?.n ?? 0
 const onScr = (of: number) => ({ first: 0, last: of - 1, of })
 const railSetup = (on: any) => {
   native(on)
@@ -4367,121 +4237,24 @@ const railSetup = (on: any) => {
   on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
 }
 
-test('with no gap the rail starts under ●: of 4 gives 3 from row 1', async ($, on) => {
-  railSetup(on)
-  expect(await railBox(await replyAt($, 'a1', onScr(4)))).toEqual({ n: 3, top: 1 })
-})
-
-test("a reply framed by rules, with a gap, anchors the rail at row 0 and runs to the reply's last row", async ($, on) => {
-  railSetup(on)
-  await prompt($, 'hi')
-  const ui = await replyAt($, 'a1', onScr(10), 80, { text: '━━━━\n\nbody\n\n━━━━' })
-  expect(await railBox(ui)).toEqual({ n: 10, top: 0 })
-})
-
-test('a reply with a leading rule and no gap starts the rail at row 2 * lead + 1', async ($, on) => {
-  railSetup(on)
-  const ui = await replyAt($, 'a1', onScr(10), 80, { text: '━━━━\n\nbody' })
-  expect(await railBox(ui)).toEqual({ n: 7, top: 3 })
-})
-
-test('a reply after a summary row gets a gap', async ($, on) => {
-  railSetup(on)
-  await replyAt($, 'a0', onScr(4), 80, { isSummary: true })
-  expect(await railBox(await replyAt($, 'a1', onScr(4)))).toEqual({ n: 4, top: 0 })
-})
-
 for (const [name, component, props] of breakRows) {
-  test(`a reply under ${name} gets a second blank line, with no rail up into it`, async ($, on) => {
+  test(`a reply under ${name} gets a second blank line`, async ($, on) => {
     railSetup(on)
     await replyAt($, 'a0', onScr(4))
     await breakRow($, component, props)
     const ui = await replyAt($, 'a1', onScr(4))
-    expect(await railBox(ui)).toEqual({ n: 3, top: 1 })
     expect((await ui.find({ type: 'Box' }))?.props.marginTop).toBe(1)
   })
 }
 
-test('the rail Box is the first child of its wrapper, before the reply tree', async ($, on) => {
+test('a reply draws no │ beside it, and the turn line no ╰─, ├─ or ─', async ($, on) => {
   railSetup(on)
-  const ui = await replyAt($, 'a1', onScr(4))
-  const wrap = await ui.find({ type: 'Box', props: { flexDirection: 'column' } })
-  expect(wrap.children[0].props.width).toBe(1)
-  expect(wrap.children[0].props.marginTop).toBe(1)
-})
-
-test('a reply drawn with onScreen null reads its row count from the cache', async ($, on) => {
-  railSetup(on)
+  engineTurn(on)
   await prompt($, 'hi')
-  const first = await replyAt($, 'a1', onScr(4))
-  expect(await below(first)).toBe(4)
-  await first.unmount()
-  const again = await replyAt($, 'a1', null)
-  expect(await railBox(again)).toEqual({ n: 4, top: 0 })
-})
-
-test('the row count is cached per width: a new width draws nothing until it is known', async ($, on) => {
-  railSetup(on)
-  await replyAt($, 'a1', onScr(4), 80).then((u: any) => u.unmount())
-  const blind = await replyAt($, 'a1', null, 44)
-  expect(await below(blind)).toBe(0)
-  await blind.unmount()
-  expect(await below(await replyAt($, 'a1', onScr(4), 44))).toBe(3)
-})
-
-test('a fresh onScreen overwrites the cached row count', async ($, on) => {
-  railSetup(on)
-  await replyAt($, 'a1', onScr(4)).then((u: any) => u.unmount())
-  expect(await below(await replyAt($, 'a1', onScr(6)))).toBe(5)
-})
-
-test('reach rows do not come off the rail: it is of long under hook rows', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
-  transcript(on, '/t/s.jsonl', [sentRow, ...hookSaid('r1', TWO)])
-  await prompt($, 'hi')
-  await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
-  const ui = await replyAt($, 'm1', onScr(6))
-  await ui.redraw()
-  expect(await below(ui)).toBe(6)
-})
-
-test('each reply keeps its own row count for its rail', async ($, on) => {
-  railSetup(on)
-  await prompt($, 'hi')
-  const a1 = await replyAt($, 'a1', onScr(4))
-  await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
-  const a2 = await replyAt($, 'a2', onScr(6))
-  expect(await below(a1)).toBe(4)
-  expect(await below(a2)).toBe(6)
-})
-
-test('no rail beside text for {"isFirstOfReply":false}', async ($, on) => {
-  railSetup(on)
-  expect(await below(await replyAt($, 'a1', onScr(4), 80, { isFirstOfReply: false }))).toBe(0)
-})
-
-test('a summary block gets the rail beside its text', async ($, on) => {
-  railSetup(on)
-  expect(await railBox(await replyAt($, 'a1', onScr(4), 80, { isSummary: true }))).toEqual({ n: 3, top: 1 })
-})
-
-test('outside fullscreen the reply text has no rail', async ($, on) => {
-  railSetup(on)
-  const ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: 'a1',
-    props: { text: 'done', isFirstOfReply: true, onScreen: onScr(4) }, viewport: { columns: 80, rows: 20, isFullscreen: false } })
-  expect(await below(ui)).toBe(0)
-})
-
-test('an image prompt reply holds the reach bar and a rail of its own rows', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  await prompt($, 'look [Image #2]')
-  const ui = await onScreenReply($, 'a1')
-  expect(await barsIn(ui)).toBe(3)
-  expect(await barsIn(ui, 1)).toBe(2)
+  const reply = await replyAt($, 'a1', onScr(4))
+  expect((await reply.findAll({ type: 'Text' })).filter((x: any) => flat(x) === '│')).toHaveLength(0)
+  const turn = await mountTurn($, 't1', {})
+  for (const t of ['╰─ ', '├─ ', '─']) expect(await turn.find({ type: 'Text', text: t })).toBeUndefined()
 })
 
 // The main turn's next model requests: prompts queued before one count as delivered into the turn.
@@ -4514,18 +4287,6 @@ test('an agent row forks once a row drawn above a waiting queued prompt joins it
   await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'q1', props: { text: 'oke', origin: { kind: 'composer' } }, viewport: VIEW })
   await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
   expect(await rail(agent, /^├─$/)).toBe(1)
-})
-
-test('a reply whose text lands after the tool row below it draws │ on its gap row', async ($, on) => {
-  native(on)
-  nativePrompt(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
-  await prompt($, 'hi')
-  await mountRow($, 'Write', 'x', {}, '/p/a.txt', 'r1')
-  const empty = await said($, 'm1', '')
-  await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r2')
-  await empty.unmount()
-  expect((await railBox(await onScreenReply($, 'm1')))?.top).toBe(0)
 })
 
 test("a group of margin's hidden intent and one failed call folds with the denial's reason", async ($, on) => {
@@ -4730,32 +4491,33 @@ const engineTurn = (on: any) => on('ui.render', { component: 'TurnDuration' }, (
 const mountTurn = ($: any, id: string, props: object, viewport: object = VIEW) =>
   $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'TurnDuration', requestId: id, props: { word: 'Crunched', durationMs: 89000, ...props }, viewport })
 
-test("the turn line closes the reply rail, with the transcript's done time", async ($, on) => {
+test("the turn line shows the transcript's done time and draws no corner", async ($, on) => {
   engineTurn(on)
   const at = Date.parse('2026-12-12T19:48:37Z')
   transcript(on, '/t/s.jsonl', [{ type: 'system', subtype: 'turn_duration', uuid: 't1', timestamp: new Date(at).toISOString(), durationMs: 89000 }])
   const ui = await mountTurn($, 't1', {})
   expect(await ui.find({ type: 'Text', text: `✻ Crunched for 1m 29s · done ${doneAt(at)} ` })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '╰─ ' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '├─ ' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'engine line' })).toBeUndefined()
 })
 
-test('a waiting turn line ends the rail and counts what it waits on', async ($, on) => {
+test('a waiting turn line counts what it waits on, with no corner', async ($, on) => {
   engineTurn(on)
   const agents = [{ id: 'a1', agentType: 'general-purpose' }, { id: 'a2', agentType: 'taster' }]
   const ui = await mountTurn($, 'q1', { waitingFor: { agents, workflows: 1 } })
   expect(await ui.find({ type: 'Text', text: 'engine line' })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: '╰┄' }))?.props.color).toBe('promptBorder')
+  expect(await ui.find({ type: 'Text', text: '╰┄' })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: '◌' }))?.props.color).toBe('claude')
   for (const n of ['2', '1']) {
     const count = await ui.find({ type: 'Text', text: n })
     expect([count?.props.color, count?.props.bold]).toEqual(['claude', true])
   }
-  expect((await ui.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('╰┄◌ Waiting on 2 agents + 1 workflow ┄'))).toBe(true)
+  expect((await ui.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('◌ Waiting on 2 agents + 1 workflow'))).toBe(true)
   const one = await mountTurn($, 'q2', { waitingFor: { agents: [agents[0]], workflows: 0 } })
-  expect((await one.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('╰┄◌ Waiting on 1 agent ┄'))).toBe(true)
+  expect((await one.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('◌ Waiting on 1 agent'))).toBe(true)
   const flow = await mountTurn($, 'q3', { waitingFor: { agents: [], workflows: 1 } })
-  expect((await flow.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('╰┄◌ Waiting on 1 workflow ┄'))).toBe(true)
+  expect((await flow.findAll({ type: 'Box' })).some((b: any) => b.text.startsWith('◌ Waiting on 1 workflow'))).toBe(true)
 })
 
 test("ctrl+o, windowed and empty waiting turn lines stay the engine's", async ($, on) => {
@@ -4786,148 +4548,6 @@ test("the turn line's Copy shows on hover and copies the turn's last reply", asy
   await clock.advance(2000)
   await ui.redraw()
   expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('⧉ Copy')
-})
-
-// A turn whose agent was launched in the background, so its finish row may draw after the turn line.
-const turnThenAgent = async ($: any, on: any, props: object = {}, out: { clock?: any } = {}) => {
-  engineTurn(on)
-  const clock = mock.clock(on, { now: 0 })
-  finished(on)
-  on('ui.render', { component: 'AssistantMessage' }, (_$: any, e: any) => ({ type: 'Text' as const, children: [e.props.text] }))
-  await said($, 'm1')
-  await mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1')
-  const turn = await mountTurn($, 't1', props)
-  // The line counts as the last one a timer tick after its draw.
-  await clock.advance(1)
-  out.clock = clock
-  return turn
-}
-const finish = ($: any) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
-  props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed' } }, viewport: VIEW })
-
-test('a finish row right below the turn line forks its corner', async ($, on) => {
-  const turn = await turnThenAgent($, on)
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
-  await finish($)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
-})
-
-// The band hears a switch of transcript only after the new view's first rows are placed, as measured live.
-// The engine draws one band, so a test unmounts the old one before the switch: a redraw would replay its view.
-const band = ($: any, id: string, view: object) => $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AbovePrompt', requestId: id, props: { view } as any, viewport: VIEW })
-
-test("an agent's rows, the first placed before its view is known, leave the turn line's fork to the finish row", async ($, on) => {
-  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
-  const out: { clock?: any } = {}
-  const turn = await turnThenAgent($, on, {}, out)
-  await mountRow($, 'Edit', patch('+b'), {}, '/p/agent.txt', 'e1')
-  const v1 = await band($, 'v1', { agentId: 'x1' })
-  await mountRow($, 'Edit', patch('+c'), {}, '/p/agent.txt', 'e2')
-  // Its view's later rows are placed long before the switch back.
-  await out.clock.advance(1000)
-  await v1.unmount()
-  await band($, 'v2', {})
-  await finish($)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
-})
-
-test('a finish row placed back in the main view before the band knows it still forks the turn line', async ($, on) => {
-  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
-  const turn = await turnThenAgent($, on)
-  const v1 = await band($, 'v1', { agentId: 'x1' })
-  await finish($)
-  await breakRow($, 'Placed', breakRows[1][2], 'p1')
-  await v1.unmount()
-  await band($, 'v2', {})
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
-})
-
-test("a reply placed back in the main view before the band knows it keeps the turn line's corner", async ($, on) => {
-  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
-  const turn = await turnThenAgent($, on)
-  const v1 = await band($, 'v1', { agentId: 'x1' })
-  await said($, 'm2')
-  await finish($)
-  await v1.unmount()
-  await band($, 'v2', {})
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
-})
-
-test("an agent's finish row placed before its view is known takes back the fork it made", async ($, on) => {
-  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
-  const turn = await turnThenAgent($, on)
-  await finish($)
-  await band($, 'v1', { agentId: 'x1' })
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
-})
-
-test('a waiting turn line forks over its finish row and keeps the fork when it turns final', async ($, on) => {
-  const waiting = await turnThenAgent($, on, { waitingFor: { agents: [{ id: 'x1', agentType: 'general-purpose', tool_use_id: 'a1' }], workflows: 0 } })
-  expect(await waiting.find({ type: 'Text', text: '╰┄' })).toBeDefined()
-  await finish($)
-  await waiting.redraw()
-  expect(await waiting.find({ type: 'Text', text: '├┄' })).toBeDefined()
-  // The engine reads `waitingFor` when the row mounts, so the final form comes with a remount.
-  await waiting.unmount()
-  const final = await mountTurn($, 't1', {})
-  expect(await final.find({ type: 'Text', text: '├─ ' })).toBeDefined()
-})
-
-test('after a reload, rows drawn in the same pass as the turn line leave its corner alone', async ($, on) => {
-  engineTurn(on)
-  finished(on)
-  const clock = mock.clock(on, { now: 0 })
-  // The transcript read takes a round trip, as in the engine: the turn line's own draw comes back first.
-  on('session.messages', (async () => { await new Promise(r => setTimeout(r, 20)); return { value: [{ role: 'user', text: 'hi' }] } }) as any)
-  const [, turn] = await Promise.all([mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1'), mountTurn($, 't1', {})])
-  await clock.advance(1)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
-  // The pass may have drawn rows below the line too, so a later row does not fork it either.
-  await finish($)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
-})
-
-test('a Monitor event right below the turn line forks its corner', async ($, on) => {
-  const turn = await turnThenAgent($, on)
-  await monitorEvent($)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
-})
-
-test("an agent's rows drawn before its view is known leave the turn line's fork to a Monitor event", async ($, on) => {
-  const out: { clock?: any } = {}
-  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text' as const, children: ['band'] }))
-  const turn = await turnThenAgent($, on, {}, out)
-  await mountRow($, 'Edit', patch('+b'), {}, '/p/agent.txt', 'e1')
-  const view = await band($, 'v1', { agentId: 'x1' })
-  await out.clock.advance(1000)
-  await view.unmount()
-  await band($, 'v2', {})
-  await monitorEvent($)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '├─ ' })).toBeDefined()
-})
-
-test('an old tool row first drawn after the turn line, as on a scroll up, keeps its corner', async ($, on) => {
-  const turn = await turnThenAgent($, on)
-  await mountRow($, 'Read', 'x', {}, '/p/b.txt', 'r9')
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
-})
-
-test('a reply between the turn line and a finish row keeps its corner', async ($, on) => {
-  const turn = await turnThenAgent($, on)
-  await said($, 'm2')
-  await finish($)
-  await turn.redraw()
-  expect(await turn.find({ type: 'Text', text: '╰─ ' })).toBeDefined()
 })
 
 const LEDGER = 'Error: ledger: /p/a.txt was edited by another session 26 min ago, maybe still in progress. That session has been told and replies only if it is still changing the file. Re-read the file and run git diff on it.'
