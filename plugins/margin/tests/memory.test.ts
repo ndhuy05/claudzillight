@@ -29,16 +29,10 @@ const three = {
   'new-tip': mem('new-tip', 'A newer tip', 'feedback', 'body three', NOW - 3_600_000),
 }
 
-test('the tab bar draws the brain icon for the Memory tab', async ($, on) => {
+test('the Memory tab is the brain icon, and not in the bar', async ($, on) => {
   const ui = await memoryPane($, on, three, undefined, at)
   expect(ICON.Memory).toBe('\u{F09D1}')
-  expect(textOf(await ui.find({ key: 'tab:Memory' }))).toContain(ICON.Memory)
-})
-
-test('basic glyphs draw m for the Memory tab', async ($, on) => {
-  on('fs.exists', (_, e) => ({ value: String((e as any).path ?? '').endsWith('.claudzilla-basic-glyphs') }))
-  const ui = await memoryPane($, on, three, undefined, at)
-  expect(textOf(await ui.find({ key: 'tab:Memory' })).trim()).toBe('m')
+  expect(await ui.find({ key: 'tab:Memory' })).toBeUndefined()
 })
 
 test('the cards list the folder newest first, each keyed by file name, with its type tag and age', async ($, on) => {

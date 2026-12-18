@@ -507,7 +507,10 @@ const RECENT_LABEL = 'file named '
 const recentKey = (): string => (recentGen ? `${RECENT}:${recentGen}` : RECENT)
 
 // The pane's base open arguments; register adds Escape handling.
-export const paneBase = { id: 'margin', title: 'Margin', columns: 40 } as const
+// No title: with the icon panes open the engine draws the margin's tab as a blank cell, not a name.
+export const paneBase = { id: 'margin', title: '', columns: 40 } as const
+// The pane the open tab shows in, which a field there opens with the keys: the margin, or an icon tab's own pane.
+export const host: { id: string; title: string } = { id: 'margin', title: '' }
 
 // Whether the open pane was last sent closeOnEscape; register owns the rule, a field open here sends it.
 export const escapeSent = { value: false }
@@ -515,8 +518,8 @@ export const escapeSent = { value: false }
 // The ring moves only while the pane holds the keys; the open asks for them first.
 async function takeKeys($: EngineInterface, key: string): Promise<void> {
   escapeSent.value = fieldTakesEscape()
-  await $.ui.open({ ...paneBase, ...(escapeSent.value && { closeOnEscape: true as const }), focus: true }).catch(() => undefined)
-  await $.ui.focus({ requestId: 'margin', key }).catch(() => undefined)
+  await $.ui.open({ ...paneBase, ...host, ...(escapeSent.value && { closeOnEscape: true as const }), focus: true }).catch(() => undefined)
+  await $.ui.focus({ requestId: host.id, key }).catch(() => undefined)
 }
 
 // Whether a find, name or Recent field is open.

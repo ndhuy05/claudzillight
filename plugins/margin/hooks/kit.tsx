@@ -220,6 +220,8 @@ export function basicGlyphs($: EngineInterface): Promise<boolean> {
 }
 // A Nerd Font icon, or `plain` in basic glyphs. Call after awaiting basicGlyphs.
 export const nf = (code: number, plain: string) => (basicNow ? plain : String.fromCharCode(code))
+// basic glyphs as last read: false until basicGlyphs ran.
+export const isBasic = () => basicNow
 
 export type Els = Elements[RenderSurface]
 // `typed`: history's own text, set when a paste placeholder in it was swapped for the paste.

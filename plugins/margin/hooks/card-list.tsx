@@ -5,7 +5,7 @@ import type { NoteRow } from './notes-file'
 import { cellsOf } from './explorer-layout'
 import { ageText } from './explorer-recent'
 import { fnv1a } from './git-data'
-import { capWidth, escapeSent, fitField, paneBase, seedOf } from './tab-file'
+import { capWidth, escapeSent, fitField, host, paneBase, seedOf } from './tab-file'
 
 export type ListState = { search: string; searchN: number; searching: boolean; sortBy: 'time' | 'name'; sortDesc: boolean; top: number; taking: boolean; grouped?: boolean; open?: string[]; shut?: string[] }
 export type CardRow = NoteRow & { id?: string; hay?: string[]; desc?: string; tag?: string }
@@ -31,8 +31,8 @@ async function takeSearch($: EngineInterface, st: ListState, prefix: string): Pr
   st.taking = true
   try {
     await redrawPane($).catch(() => undefined)
-    await $.ui.open({ ...paneBase, ...(escapeSent.value && { closeOnEscape: true as const }), focus: true }).catch(() => undefined)
-    await $.ui.focus({ requestId: 'margin', key: `${prefix}:search:${st.searchN}` }).catch(() => undefined)
+    await $.ui.open({ ...paneBase, ...host, ...(escapeSent.value && { closeOnEscape: true as const }), focus: true }).catch(() => undefined)
+    await $.ui.focus({ requestId: host.id, key: `${prefix}:search:${st.searchN}` }).catch(() => undefined)
   } finally {
     st.taking = false
   }
