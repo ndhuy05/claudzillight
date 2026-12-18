@@ -182,15 +182,16 @@ test('header: a title longer than the room is cut with … and both edge buttons
   expect(await ui.find({ key: 'notes:back' })).toBeDefined()
 })
 
-test('Memory comes after Notes, before Settings', async ($, on) => {
+test('Notes is the last tab in the bar', async ($, on) => {
   const ui = await notesPane($, on)
   const cells = (await ui.findAll({ type: 'Box' })).map(b => b.key).filter(key => key?.startsWith('tab:'))
-  expect(cells.slice(-3)).toEqual(['tab:Notes', 'tab:Memory', 'tab:Settings'])
+  expect(cells.at(-1)).toBe('tab:Notes')
 })
 
 test('basic glyphs draw n for the Notes tab', async ($, on) => {
   on('fs.exists', (_, e) => ({ value: String((e as any).path ?? '').endsWith('.claudzilla-basic-glyphs') }))
-  const ui = await notesPane($, on)
+  // Too narrow for the names: the bar shows key letters.
+  const ui = await notesPane($, on, 'one', { ...props, bodyColumns: 20 })
   expect(textOf(await ui.find({ key: 'tab:Notes' })).trim()).toBe('n')
 })
 

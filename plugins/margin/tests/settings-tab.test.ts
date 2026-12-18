@@ -31,30 +31,31 @@ function host(on: Parameters<TestBody>[1], env: Record<string, string> = { CLAUD
 }
 const props = { title: 'Panel', isFocused: false, placement: 'dock', bodyColumns: 96, scroll: { offset: 0, bodyRows: 41 }, view: {} } as any
 const mountPane = ($: Parameters<TestBody>[0], p = props) => $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: p, requestId: 'margin' })
-// The pane on its Settings tab, picked as a person does from the tab bar.
+// Settings has no bar tab: a person reaches it with /claudzilla-settings (or its icon pane).
+const toSettings = async ($: Parameters<TestBody>[0], ui: { redraw: () => Promise<unknown> }) => {
+  await $.command.run({ command: 'claudzilla-settings' })
+  await ui.redraw()
+}
+// The pane on its Settings tab.
 const mount = async ($: Parameters<TestBody>[0], p = props) => {
   const ui = await mountPane($, p)
-  await ui.press({ key: 'Settings' })
+  await toSettings($, ui)
   return ui
 }
 
-for (const key of ['Settings']) {
-  test(`a press on ${key} selects the Settings tab: the tab is lit and the settings show`, async ($, on) => {
-    host(on)
-    const opened: any[] = []
-    on('ui.open', (_, e: any) => (opened.push([e.id, e.focus, e.closeOnEscape]), { value: { isPlaced: true } }) as any)
-    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-    const ui = await mountPane($)
-    expect(await ui.find({ key: 'settings-body' })).toBeUndefined()
-    await ui.press({ key })
-    expect(await ui.find({ key: 'settings-body' })).toBeDefined()
-    expect(await ui.find({ in: 'settings-body', type: 'Text', text: /hud.layout|layout/ })).toBeDefined()
-    expect(opened.at(-1)).toEqual(['margin', true, undefined])
-    const lit = await ui.findAll({ type: 'Text', text: 'Settings' })
-    expect(lit.some(t => t.props?.color === 'claude' && t.props?.bold === true)).toBe(true)
-  })
-}
-test('picking Settings on an open pane moves the focus ring onto its lit tab', async ($, on) => {
+test('/claudzilla-settings selects the Settings tab: the settings show and the pane takes the keys', async ($, on) => {
+  host(on)
+  const opened: any[] = []
+  on('ui.open', (_, e: any) => (opened.push([e.id, e.focus, e.closeOnEscape]), { value: { isPlaced: true } }) as any)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const ui = await mountPane($)
+  expect(await ui.find({ key: 'settings-body' })).toBeUndefined()
+  await toSettings($, ui)
+  expect(await ui.find({ key: 'settings-body' })).toBeDefined()
+  expect(await ui.find({ in: 'settings-body', type: 'Text', text: /hud.layout|layout/ })).toBeDefined()
+  expect(opened.at(-1)).toEqual(['margin', true, undefined])
+})
+test('picking Settings on an open pane moves the focus ring onto it', async ($, on) => {
   host(on)
   const focused: unknown[] = []
   on('ui.focus', { plugin: '*' }, (_, e: any) => (focused.push([e.requestId, e.element]), {}) as any)
@@ -117,15 +118,15 @@ test('/claudzilla-settings opens the pane on the Settings tab, and closes it whe
   expect(opened.at(-1)).toEqual(['margin', true])
   placed = true
   await $.command.run({ command: 'claudzilla-settings' })
-  expect(closed).toEqual(['margin'])
+  expect(closed).toEqual(['margin', 'margin-memory', 'margin-usage', 'margin-settings'])
 })
 test('/margin reopens on a saved Settings tab without taking the keys or closing on Escape', async ($, on) => {
   host(on, {}, () => false)
   const opened: any[] = []
-  on('ui.open', (_, e: any) => (opened.push([e.focus, e.closeOnEscape]), { value: { isPlaced: true } }) as any)
+  on('ui.open', (_, e: any) => (e.id === 'margin' && opened.push([e.focus, e.closeOnEscape]), { value: { isPlaced: true } }) as any)
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   const ui = await mountPane($)
-  await ui.press({ key: 'Settings' })
+  await toSettings($, ui)
   opened.length = 0
   await $.command.run({ command: 'margin' })
   expect(opened).toEqual([[undefined, undefined]])
@@ -139,7 +140,7 @@ test('a press re-reads a file changed since the last open', async ($, on) => {
   expect(await layout()).toBe('compact')
   files['/cfg/claudzilla.json'] = JSON.stringify({ hud: { layout: 'full' } })
   await ui.press({ key: 'History' })
-  await ui.press({ key: 'Settings' })
+  await toSettings($, ui)
   expect(await layout()).toBe('full')
 })
 test('edits posted in one frame are both saved, in order', async ($, on) => {
@@ -186,7 +187,7 @@ test('alt+s in the pane closes it after saving the unacked edits', async ($, on)
   const ui = await mount($)
   await ui.key({ key: 'left' })
   await ui.key({ key: 's', meta: true })
-  expect(closed).toEqual(['margin'])
+  expect(closed).toEqual(['margin', 'margin-memory', 'margin-usage', 'margin-settings'])
   expect(JSON.parse(files['/cfg/claudzilla.json'] as string)).toEqual({ hud: { layout: 'full' } })
 })
 test('a title card shows only while the pointer is on the title name, as the last root child', async ($, on) => {

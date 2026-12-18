@@ -2,7 +2,7 @@ import type { AgentStatus } from 'claude-code'
 import type { Estimate } from '../hooks/meters'
 import type { UseKind, Used } from '../hooks/kit'
 
-export type Tab = 'Overview' | 'Decisions' | 'History' | 'Tree' | 'Git' | 'Notes' | 'Memory' | 'Settings'
+export type Tab = 'Overview' | 'Decisions' | 'History' | 'Tree' | 'Git' | 'Usage' | 'Notes' | 'Memory' | 'Settings'
 export type Step = { text: string; status: 'pending' | 'in_progress' | 'completed'; agents?: string[] }
 // An agent the main loop started: the step in progress then, and the turn (user prompt) it came in.
 // `effort`: the level its first model request ran at.

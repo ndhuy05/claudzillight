@@ -89,6 +89,8 @@ export let FADED: string
 export let FLASH: string
 // A pill's background by its colour's name.
 export const PILL_BG = {} as Palette['margin']['pill']
+// The Usage tab's colours; its muted comes from SCOPE, label and faint from HUD.
+export const USAGE = {} as { model: string; note: string; rampLow: string; rampHigh: string; rampHot: string; systemTools: string; skills: string }
 // Fills the holders above from a palette; DIM and chore follow its final colours.
 export function applyPalette(p: Palette): void {
   const { label, faint, idle, action, dirty, churn } = p.shared
@@ -106,6 +108,7 @@ export function applyPalette(p: Palette): void {
   FADED = p.margin.faded
   FLASH = p.shared.flash
   Object.assign(PILL_BG, p.margin.pill)
+  Object.assign(USAGE, { model: p.hud.model, note: p.hud.note, rampLow: p.hud.rampLow, rampHigh: p.hud.rampHigh, rampHot: p.hud.rampHot, systemTools: p.margin.usage.systemTools, skills: p.margin.usage.skills })
 }
 // The active custom theme's colours by key (claude/themes/<name>.json), read once a session, so a theme key fades by
 // its own hue. A built-in theme, or a key it leaves to its base, has none and fades to FADED.
@@ -126,7 +129,7 @@ export function mixHex(a: string, b: string, t: number): string {
 }
 export const fade = (_color?: unknown) => DIMMED
 // Tab icons, shown by a narrow tab bar; register.tsx swaps them for key letters in basic glyphs.
-export const ICON = { Overview: '\u{F0208}', History: '\u{F02DA}', Git: '\u{F02A2}', Notes: '\u{F039C}', Memory: '\u{F09D1}', Settings: '\uEB51' }
+export const ICON = { Overview: '\u{F0208}', History: '\u{F02DA}', Git: '\u{F02A2}', Notes: '\u{F039C}', Memory: '\u{F09D1}', Usage: '\u{F0128}', Settings: '\uEB51' }
 // A pill's caps are Texts coloured as its background, so they halve with it.
 export const PILL_CAPS = new Set(['\ue0b6', '\ue0b4'])
 export const fadeBg = (color: unknown) => {
@@ -217,6 +220,8 @@ export function basicGlyphs($: EngineInterface): Promise<boolean> {
 }
 // A Nerd Font icon, or `plain` in basic glyphs. Call after awaiting basicGlyphs.
 export const nf = (code: number, plain: string) => (basicNow ? plain : String.fromCharCode(code))
+// basic glyphs as last read: false until basicGlyphs ran.
+export const isBasic = () => basicNow
 
 export type Els = Elements[RenderSurface]
 // `typed`: history's own text, set when a paste placeholder in it was swapped for the paste.
@@ -245,6 +250,8 @@ export type TabDraw = {
   scroll?: Record<string, unknown>
   // Behind an open modal: what keeps its colours, and the row that opened it.
   fade?: { keep: Set<string>; open?: string }
+  // The body rows holding a section rule, as drawn (Usage).
+  rules?: number[]
 }
 export type UseKind = 'files' | 'memory' | 'web' | 'skills' | 'other'
 export const USE_KINDS: UseKind[] = ['files', 'memory', 'web', 'skills', 'other']

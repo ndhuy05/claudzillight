@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { CommitView, LogRow, Gh, Intent, Modal, PrView, Spawn, Step, Tab, Take } from '../types'
 import { parseCommitView, parsePrView, parsePrs, printable } from './git-data'
-import { EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, ICON, PAD, WHEEL_HOLD, applyPalette, basicGlyphs, configDir, readBursar, readEstimateMap, clock, dim, drawnZones, fadeTree, fit, hoverOf, keepZones, modalOpen, readersOf, redrawPane, setZones } from './kit'
+import { EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, ICON, PAD, WHEEL_HOLD, applyPalette, basicGlyphs, isBasic, configDir, readBursar, readEstimateMap, clock, dim, drawnZones, fadeTree, fit, hoverOf, keepZones, modalOpen, readersOf, redrawPane, setZones } from './kit'
 import type { Prompt, Readers, TabCtx, TabDraw, UseEntry, UseKind, Used, Zone } from './kit'
 import { capped } from './modal'
 import { ESTIMATE_SCHEMA, keepEstimate, keepSpend, mapMinutes, mappedLine, readEstimate, readSpend } from './meters'
@@ -14,6 +14,7 @@ import { autoFetch, draw as drawGit, resetGitReads } from './tab-git'
 import { draw as drawHistory } from './tab-history'
 import { beforeEdit, draw as drawNotes, focusNote, leaveNotesSearch, notesEditing, notesEscape, notesTick, notesWantsEscape, noteRing, rereadCards, saveNow, stepNote, unpinNoteMenu } from './tab-notes'
 import { draw as drawMemory, leaveMemory, leaveMemorySearch, memoryTick } from './tab-memory'
+import { draw as drawUsage, readUsage } from './tab-usage'
 import { ownTab, readFolders, want } from './own-tabs'
 import { draw as drawOverview, resetStepsHeld, same } from './tab-overview'
 import { draw as drawSettings, isPosted, load as loadSettings, markStale, onClear as clearSettings, onKey as keySettings, onPosted, onWheel } from './settings'
@@ -32,10 +33,14 @@ const t = tracer('margin')
 let lastPane = ''
 
 const PANE = 'margin'
-// Tabs left to right in the bar across the pane's top.
-const TABS: Extract<Tab, keyof typeof ICON>[] = ['Overview', 'History', 'Git', 'Notes', 'Memory', 'Settings']
+// Every tab, in order.
+const TABS: Extract<Tab, keyof typeof ICON>[] = ['Overview', 'History', 'Git', 'Notes', 'Memory', 'Usage', 'Settings']
+// The tabs named in the bar. The rest open as panes of their own, so the engine draws their icons as tabs on the
+// close mark's row; each only launches its tab in the margin (iconPane).
+const BAR = TABS.slice(0, 4)
+const ICON_PANES = TABS.slice(4).map(one => ({ id: `${PANE}-${one.toLowerCase()}`, tab: one }))
 // The tabs with an alt key: each runs /margin-<tab>; Settings runs /claudzilla-settings.
-const KEYS: Record<(typeof TABS)[number], string> = { Overview: 'o', History: 'h', Git: 'g', Notes: 'n', Memory: 'm', Settings: 's' }
+const KEYS: Record<(typeof TABS)[number], string> = { Overview: 'o', History: 'h', Git: 'g', Notes: 'n', Memory: 'm', Usage: 'u', Settings: 's' }
 // The bar's rows: names, and the line under them, thick under the open tab.
 export const BAR_ROWS = 2
 const cells = (text: string) => Array.from(text).length
@@ -45,7 +50,7 @@ const cells = (text: string) => Array.from(text).length
 export const barLayout = (columns: number, open: Tab, basic: boolean) => {
   const icon = (one: (typeof TABS)[number]) => (basic ? KEYS[one] : ICON[one])
   const levels = [(one: (typeof TABS)[number]) => one, icon]
-  const build = (text: (one: (typeof TABS)[number]) => string) => TABS.map(one => ({ tab: one, text: text(one), w: cells(text(one)) }))
+  const build = (text: (one: (typeof TABS)[number]) => string) => BAR.map(one => ({ tab: one, text: text(one), w: cells(text(one)) }))
   const total = (tabs: { w: number }[]) => tabs.length * (Math.max(...tabs.map(t => t.w)) + 1)
   let tabs = build(levels.find(f => total(build(f)) <= columns) ?? levels[1]!)
   while (total(tabs) > columns && tabs.length > 1) {
@@ -993,6 +998,7 @@ const pick = async ($: EngineInterface, next: Tab) => {
   if (next === 'Notes' && was !== 'Notes') await rereadCards($).catch(() => undefined)
   await update($, tab, () => next)
   if (next === 'Settings') markStale()
+  if (next === 'Usage') void readUsage($)
   // An open pane takes the keys on Settings and gives them back off it.
   if ((next === 'Settings') !== (was === 'Settings') && (await isPlaced($))) {
     await $.ui.open(await paneArgs($, next === 'Settings')).catch(() => undefined)
@@ -1014,6 +1020,37 @@ const tabCommand = (name: string) => (name === 'Settings' ? 'claudzilla-settings
 // A pane waiting for room is not shown: the person's open places it.
 const isPlaced = async ($: EngineInterface) => (await $.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced)
 const closePane = ($: EngineInterface) => $.ui.close({ id: PANE })
+// Opened before a fresh margin, so the margin, opened last, is the pane shown. Read basicGlyphs first.
+const openIcons = async (open: (args: { id: string; title: string }) => Promise<unknown>) => {
+  for (const { id, tab: one } of ICON_PANES) await open({ id, title: isBasic() ? KEYS[one] : ICON[one] }).catch(() => undefined)
+}
+// True while iconPane closes and reopens the margin: that close is no one closing the panel.
+let fronting = false
+let frontedAt = -Infinity
+// A click on an icon pane's tab shows it: its tab opens in the margin, and every pane, closed and opened again in
+// order, leaves the margin shown in front. Only a fresh open raises a pane, and only while no pane holds the keys,
+// which closing the clicked pane hands back. The tab is picked once the margin is in front again: pick's reopen and
+// focus never answer for a margin closed or behind another pane.
+// Run by a timer as well as the icon pane's draw: a tab shown again is not always drawn again.
+const iconPane = async ($: EngineInterface) => {
+  const now = await $.clock.now()
+  // A run that never finished must not block every later click; a new run waits for the last one's reopen to land.
+  if (now - frontedAt < (fronting ? 3000 : 1500)) return
+  const panes = await $.ui.panes().catch(() => [])
+  const shown = ICON_PANES.find(({ id }) => panes.find(pane => pane.id === id)?.isShown)
+  if (!shown || !panes.some(pane => pane.id === PANE)) return
+  fronting = true
+  frontedAt = now
+  try {
+    await closePane($).catch(() => undefined)
+    for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
+    await openIcons(args => $.ui.open(args))
+    await $.ui.open(await paneArgs($)).catch(() => undefined)
+    await pick($, shown.tab)
+  } finally {
+    fronting = false
+  }
+}
 // The pane's open arguments. While a Git modal is open the pane takes Escape as a close, which ui.close turns
 // into closing the modal: the engine reports Escape and the pane's close mark alike.
 // A pinned Notes menu card takes Escape too, to unpin.
@@ -1040,12 +1077,16 @@ const openPane = async ($: EngineInterface, focus = false) => {
   await $.store.set('open', true).catch(() => undefined)
   // The closed pane's card list is old: notes change while no tool call re-reads it.
   if ((await read($, tab)) === 'Notes') await rereadCards($).catch(() => undefined)
+  await basicGlyphs($)
+  await openIcons(args => $.ui.open(args))
   const opened = await $.ui.open(await paneArgs($, focus))
   // No output text: a key toggles often, and a chat row per toggle is noise.
   if (!opened.isPlaced) $.ui.toast('Margin waits: terminal too narrow.')
   // Reopened on Overview: read what the closed pane missed.
   else {
     if (overviewStale) $.clock.after(0, () => readOverview($))
+    // Reopened on Usage: the closed pane read nothing.
+    if ((await read($, tab)) === 'Usage') void readUsage($)
   }
 }
 // Rows the panel shows dim until they draw, as only a drawn row can be jumped to: drawing one
@@ -1199,6 +1240,7 @@ export const register: Register = (on, options) => {
       } else await built.state.set({ plugin: 'margin', key: 'paneTick' } as const, ((await built.state.get({ plugin: 'margin', key: 'paneTick' } as const)).value ?? 0) + 1)
       if (!placed) {
         await built.store.set('open', true).catch(() => undefined)
+        await openIcons(args => built.ui.open(args))
         const opened = await built.ui.open({ id: PANE, title: 'Margin', columns: 40 })
         if (!opened.isPlaced) built.ui.toast('Margin waits: terminal too narrow.')
       }
@@ -1238,6 +1280,8 @@ export const register: Register = (on, options) => {
         if ((await read($, tab)) === 'Git' && (await isPlaced($))) await Promise.all([readGh($), autoFetch($)])
       })()
     })
+    // An icon pane shown by a click hands its tab to the margin (iconPane).
+    $.clock.every(200, () => void iconPane($))
     $.clock.every(5_000, () => {
       void (async () => {
         if ((await read($, tab)) === 'Notes' && (await isPlaced($))) for (const line of await notesTick($)) t.event(line)
@@ -1250,7 +1294,11 @@ export const register: Register = (on, options) => {
     await Promise.all(notes.slice(0, -MID_TURN_SESSIONS).map(key => $.store.delete(key).catch(() => undefined)))
     if (isIntentOn) await $.tool.register(INTENT_SPEC).catch(() => undefined)
     // Opens as the last session left it; never asked yet, open. Below 144 columns (110 once asked) it waits for room.
-    if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) await $.ui.open(await paneArgs($)).catch(() => undefined)
+    if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) {
+      await basicGlyphs($)
+      await openIcons(args => $.ui.open(args))
+      await $.ui.open(await paneArgs($)).catch(() => undefined)
+    }
     // A reload or resume with the tab open: read now, not at the next prompt. After the open: before it, no pane to read for.
     $.clock.after(0, () => readOverview($))
 
@@ -1259,6 +1307,7 @@ export const register: Register = (on, options) => {
 
   // An unload (reload, crash) is no one closing it.
   on('ui.close', { id: PANE }, async ($, e, next) => {
+    if (fronting) return next(e)
     // Escape, or the close mark, while a Git modal is open: its top layer closes and the pane stays.
     if (e.origin.kind === 'person' && (await read($, modal))) {
       await setModal($, m => (m?.sub ? { ...m, sub: undefined } : null))
@@ -1272,8 +1321,20 @@ export const register: Register = (on, options) => {
     }
     resetSeeds()
     if (e.origin.kind !== 'unload') await $.store.set('open', false).catch(() => undefined)
+    const closed = await next(e)
+    // Left open, an icon pane would be shown next, and its click would reopen the margin.
+    if (e.origin.kind !== 'unload') for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
 
-    return next(e)
+    return closed
+  })
+
+  on('ui.render', { component: 'Pane' }, async ($, e, next) => {
+    const own = ICON_PANES.find(pane => pane.id === e.requestId)
+    if (!own) return next(e)
+    $.clock.after(0, () => iconPane($))
+    const { Box } = $.ui.resolve(e)
+
+    return <Box />
   })
 
   on('command.run', { command: 'margin' }, async $ => {
@@ -1362,6 +1423,7 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) {
       // Over, the turn no longer owes a report on a message typed into it.
       await update($, intent, now => (now.midTurn ? { ...now, midTurn: undefined } : now))
+      if ((await read($, tab)) === 'Usage' && (await isPlaced($))) void readUsage($)
       // A turn that ends while a background agent runs is not answered yet, even one started before the prompt:
       // a follow-up prompt often carries the same plan on. The agent's result reopens it.
       const agents = close ? (await runningAgents($)).length : 0
@@ -1803,6 +1865,8 @@ export const register: Register = (on, options) => {
       out = await drawNotes($, ctx)
     } else if (current === 'Memory') {
       out = await drawMemory($, ctx)
+    } else if (current === 'Usage') {
+      out = await drawUsage($, ctx)
     } else {
       viewing = e.props.view?.agentId
       out = await drawOverview($, { ...ctx, viewing: () => viewing })

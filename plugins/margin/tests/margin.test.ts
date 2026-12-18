@@ -990,11 +990,53 @@ test('Overview tab with nothing read yet shows a note', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: 'Nothing here yet' })).toBeDefined()
 })
 
-test('built tabs only: Overview, History, Git, Notes, Memory, Settings', async ($, on) => {
+test('built tabs only: Overview, History, Git, Notes in the bar', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
   const cells = (await ui.findAll({ type: 'Box' })).map(b => b.key).filter(key => key?.startsWith('tab:'))
-  expect(cells).toEqual(['tab:Overview', 'tab:History', 'tab:Git', 'tab:Notes', 'tab:Memory', 'tab:Settings'])
+  expect(cells).toEqual(['tab:Overview', 'tab:History', 'tab:Git', 'tab:Notes'])
+})
+
+test('Memory, Usage and Settings open as icon panes before the margin, so the margin is shown', async ($, on) => {
+  const seen = openHost(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const opened = seen.opened as { id: string; title?: string }[]
+  expect(opened.map(e => e.id)).toEqual(['margin-memory', 'margin-usage', 'margin-settings', 'margin'])
+  expect(opened.slice(0, 3).map(e => e.title)).toEqual([ICON.Memory, ICON.Usage, ICON.Settings])
+})
+
+test('basic glyphs title the icon panes with key letters', async ($, on) => {
+  const seen = openHost(on)
+  on('env.get', () => ({ value: '/home/me' }))
+  on('fs.exists', (_, e) => ({ value: String((e as any).path ?? '').endsWith('.claudzilla-basic-glyphs') }))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect((seen.opened as { title?: string }[]).slice(0, 3).map(e => e.title)).toEqual(['m', 'u', 's'])
+})
+
+test('a shown icon pane opens its tab in the margin and brings the margin back to the front', async ($, on) => {
+  noHistory(on, null)
+  const clock = mock.clock(on)
+  const calls: string[] = []
+  on('ui.panes', () => ({ value: [{ id: 'margin-usage', isShown: true, isPlaced: true }, { id: 'margin', isShown: false, isPlaced: true }] }) as any)
+  on('ui.close', (_, e: any) => (calls.push(`close ${e.id}`), { value: undefined }) as any)
+  on('ui.open', (_, e: any) => (calls.push(`open ${e.id}`), { value: { isPlaced: true } }) as any)
+  const margin = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
+  await clock.advance(0)
+  // Every pane closes and opens again in order, the margin last.
+  expect(calls).toEqual(['close margin', 'close margin-memory', 'close margin-usage', 'close margin-settings', 'open margin-memory', 'open margin-usage', 'open margin-settings', 'open margin'])
+  await margin.redraw()
+  expect(await margin.find({ type: 'Text', text: /CONTEXT/ })).toBeDefined()
+})
+
+// No test raises a person's close; another plugin's close takes the same path.
+const closer = { name: 'closer', register: (on => { on('command.run', { command: 'close-panel' }, async $ => (await $.ui.close({ id: 'margin' }), {})) }) as Register }
+test('closing the margin closes the icon panes too', { plugins: [closer] }, async ($, on) => {
+  const seen = openHost(on)
+  await $.session.start(startHere)
+  seen.closed.length = 0
+  await $.command.run({ command: 'close-panel', args: '', origin: { kind: 'composer' } } as any)
+  expect((seen.closed as { id: string }[]).map(e => e.id)).toEqual(['margin', 'margin-memory', 'margin-usage', 'margin-settings'])
 })
 
 // Wide enough for every name in the bar.
@@ -1007,65 +1049,65 @@ const barRows = async (ui: { drawn: () => Promise<unknown> }) => {
 }
 
 test('the tab bar draws every name in equal tabs across the width, a thick line under the open tab', async ($, on) => {
-  noHistory(on)
+  noHistory(on, null)
+  openHost(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 60 }, requestId: 'margin' })
-  expect(await barRows(ui)).toEqual([' Overview  History     Git      Notes    Memory   Settings ', '━'.repeat(10) + '─'.repeat(50)])
+  expect(await barRows(ui)).toEqual(['   Overview       History          Git           Notes     ', '━'.repeat(14) + '─'.repeat(46)])
   await ui.press({ key: 'History' })
-  expect((await barRows(ui))[1]).toBe('─'.repeat(10) + '━'.repeat(9) + '─'.repeat(41))
-  // Columns that don't split evenly: a tab with an odd spare gives one cell up to centre its name, the spare runs on as line.
+  expect((await barRows(ui))[1]).toBe('─'.repeat(14) + '━'.repeat(15) + '─'.repeat(31))
+  // An icon pane's tab open: no bar tab is lit.
   await ui.redraw({ ...props, bodyColumns: 63 })
-  await ui.press({ key: 'Settings' })
-  expect((await barRows(ui))[1]).toBe('─'.repeat(53) + '━'.repeat(10))
+  await $.command.run({ command: 'margin-usage' })
+  await ui.redraw()
+  expect((await barRows(ui))[1]).toBe('─'.repeat(63))
 })
 
 test('the tab bar: open tab accent and bold over an accent line, closed tabs dimmer over the border colour', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: wideProps, requestId: 'margin' })
-  expect((await textsUnder(ui, 'tabs-base')).map(t => t.color)).toEqual(['claude', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder'])
+  expect((await textsUnder(ui, 'tabs-base')).map(t => t.color)).toEqual(['claude', 'promptBorder', 'promptBorder', 'promptBorder', 'promptBorder'])
   const open = await ui.find({ type: 'Text', text: 'Overview' })
   expect(open?.props).toMatchObject({ color: 'claude', bold: true })
   expect((await ui.find({ type: 'Text', text: 'History' }))?.props.color).not.toBe('claude')
 })
 
-test('names fit at 54 columns; at 53 every tab shows its icon', async ($, on) => {
+test('names fit at 36 columns; at 35 every tab shows its icon', async ($, on) => {
   noHistory(on)
-  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 56 }, requestId: 'margin' })
-  expect((await barRows(ui))[0]).toBe(' Overview  History    Git     Notes    Memory  Settings ')
-  await ui.redraw({ ...props, bodyColumns: 54 })
-  expect((await barRows(ui))[0]).toBe('Overview  History    Git     Notes   Memory  Settings ')
-  await ui.redraw({ ...props, bodyColumns: 53 })
-  // 8 cells a tab leave 5 over: the first five take one each, the last gives one up, every icon centred.
+  const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 36 }, requestId: 'margin' })
+  expect((await barRows(ui))[0]).toBe('Overview  History    Git     Notes  ')
+  await ui.redraw({ ...props, bodyColumns: 35 })
+  // 8 cells a tab leave 3 over: the first three take one each, the last gives one up, every icon centred.
   const one = (icon: string) => `    ${icon}    `
-  expect((await barRows(ui))[0]).toBe([ICON.Overview, ICON.History, ICON.Git, ICON.Notes, ICON.Memory].map(one).join('') + `   ${ICON.Settings}   `)
-  expect((await barRows(ui))[1]).toBe('━'.repeat(9) + '─'.repeat(44))
+  expect((await barRows(ui))[0]).toBe([ICON.Overview, ICON.History, ICON.Git].map(one).join('') + `   ${ICON.Notes}   `)
+  expect((await barRows(ui))[1]).toBe('━'.repeat(9) + '─'.repeat(26))
 })
 
 test('a bar never wraps: icons, then fewer tabs, all on 2 rows', async ($, on) => {
   noHistory(on)
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 30 }, requestId: 'margin' })
-  await ui.press({ key: 'Settings' })
+  await ui.press({ key: 'Notes' })
   const width = (t: string) => Array.from(t).length
   for (const columns of [32, 30, 26, 20, 14, 10, 7, 5]) {
     await ui.redraw({ ...props, bodyColumns: columns })
     const rows = await barRows(ui)
     expect(rows.length).toBe(2)
     for (const row of rows) expect(width(row)).toBeLessThanOrEqual(columns)
-    expect(rows[0]).toContain(ICON.Settings)
-    expect(rows[0]).not.toMatch(/Setting/)
+    expect(rows[0]).toContain(ICON.Notes)
+    expect(rows[0]).not.toMatch(/Notes/)
   }
   await ui.redraw({ ...props, bodyColumns: 12 })
-  expect((await barRows(ui))[0]).toBe(`${ICON.Overview} ${ICON.History} ${ICON.Git} ${ICON.Notes} ${ICON.Memory} ${ICON.Settings} `)
+  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview}  ${ICON.History}  ${ICON.Git}  ${ICON.Notes} `)
   await ui.redraw({ ...props, bodyColumns: 7 })
-  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview} ${ICON.History} ${ICON.Settings} `)
+  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview} ${ICON.History} ${ICON.Notes} `)
   await ui.redraw({ ...props, bodyColumns: 5 })
-  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview} ${ICON.Settings} `)
+  expect((await barRows(ui))[0]).toBe(` ${ICON.Overview} ${ICON.Notes} `)
 })
 
 test('basic glyphs: a narrow bar shows key letters, not icons', async ($, on) => {
   noHistory(on)
   on('fs.exists', (_, e) => ({ value: String((e as any).path ?? '').endsWith('.claudzilla-basic-glyphs') }))
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props: { ...props, bodyColumns: 30 }, requestId: 'margin' })
-  expect((await barRows(ui))[0]).toBe('  o    h    g    n    m    s  ')
+  expect((await barRows(ui))[0]).toBe('   o      h      g      n   ')
 })
 
 test('a press on a tab switches to it', async ($, on) => {
@@ -5719,13 +5761,15 @@ const openHost = (on: Parameters<TestBody>[1], store: Record<string, unknown> = 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   return seen
 }
+// The margin's own calls among the icon panes' (opened before it, closed after it).
+const marginOnly = (calls: unknown[]) => calls.filter(c => (c as { id?: string }).id === 'margin')
 const startHere = { cwd: '/proj', surface: 'terminal' as const, isInteractive: true }
 const toggle = ($: Parameters<TestBody>[0]) => $.command.run({ command: 'margin', args: '', origin: { kind: 'composer' } } as any)
 
 test('first session opens the pane', async ($, on) => {
   const seen = openHost(on)
   await $.session.start(startHere)
-  expect(seen.opened).toHaveLength(1)
+  expect(marginOnly(seen.opened)).toHaveLength(1)
 })
 
 test('a session after the pane was closed leaves it closed', async ($, on) => {
@@ -5750,8 +5794,6 @@ test('/margin remembers whether it left the pane open', async ($, on) => {
   expect(store.open).toBe(true)
 })
 
-// No test raises a person's close; another plugin's close takes the same path.
-const closer = { name: 'closer', register: (on => { on('command.run', { command: 'close-panel' }, async $ => (await $.ui.close({ id: 'margin' }), {})) }) as Register }
 test('closing the pane any way but an unload is remembered', { plugins: [closer] }, async ($, on) => {
   const store: Record<string, unknown> = {}
   openHost(on, store)
@@ -5802,7 +5844,7 @@ test('tab key on a closed pane opens it on that tab', async ($, on) => {
   const shown = shownTab(on)
   await $.session.start(startHere)
   await tabKey($, 'git')
-  expect(seen.opened).toHaveLength(1)
+  expect(marginOnly(seen.opened)).toHaveLength(1)
   expect(shown.tab).toBe('Git')
   expect(store.open).toBe(true)
 })
@@ -5822,7 +5864,7 @@ test('tab key on its own tab closes the pane', async ($, on) => {
   shownTab(on, 'Git')
   await $.session.start(startHere)
   await tabKey($, 'git')
-  expect(seen.closed).toHaveLength(1)
+  expect(marginOnly(seen.closed)).toHaveLength(1)
   expect(store.open).toBe(false)
 })
 
@@ -5842,7 +5884,7 @@ test('alt+o on an open pane with a stale tab closes it', async ($, on) => {
   shownTab(on, 'Nope')
   await $.session.start(startHere)
   await tabKey($, 'overview')
-  expect(seen.closed).toHaveLength(1)
+  expect(marginOnly(seen.closed)).toHaveLength(1)
 })
 
 test('alt+o on a closed pane reads TOPICS once', async ($, on) => {
