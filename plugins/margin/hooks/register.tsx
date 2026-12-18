@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { CommitView, LogRow, Gh, Intent, Modal, PrView, Spawn, Step, Tab, Take } from '../types'
 import { parseCommitView, parsePrView, parsePrs, printable } from './git-data'
-import { EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, ICON, PAD, WHEEL_HOLD, applyPalette, basicGlyphs, isBasic, configDir, readBursar, readEstimateMap, clock, dim, drawnZones, fadeTree, fit, hoverOf, keepZones, modalOpen, readersOf, redrawPane, setZones } from './kit'
+import { EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, ICON, PAD, WHEEL_HOLD, applyPalette, basicGlyphs, configDir, readBursar, readEstimateMap, clock, dim, drawnZones, fadeTree, fit, hoverOf, keepZones, modalOpen, readersOf, redrawPane, setZones } from './kit'
 import type { Prompt, Readers, TabCtx, TabDraw, UseEntry, UseKind, Used, Zone } from './kit'
 import { capped } from './modal'
 import { ESTIMATE_SCHEMA, keepEstimate, keepSpend, mapMinutes, mappedLine, readEstimate, readSpend } from './meters'
@@ -35,14 +35,15 @@ let lastPane = ''
 const PANE = 'margin'
 // Every tab, in order.
 const TABS: Extract<Tab, keyof typeof ICON>[] = ['Overview', 'History', 'Git', 'Notes', 'Memory', 'Usage', 'Settings']
-// The tabs named in the bar. The rest open as panes of their own, so the engine draws their icons as tabs on the
-// close mark's row; each only launches its tab in the margin (iconPane).
+// The tabs named in the bar; the rest are icons at its right end, under the pane's close mark.
 const BAR = TABS.slice(0, 4)
-const ICON_PANES = TABS.slice(4).map(one => ({ id: `${PANE}-${one.toLowerCase()}`, tab: one }))
+const ICON_TABS = TABS.slice(4)
 // The tabs with an alt key: each runs /margin-<tab>; Settings runs /claudzilla-settings.
 const KEYS: Record<(typeof TABS)[number], string> = { Overview: 'o', History: 'h', Git: 'g', Notes: 'n', Memory: 'm', Usage: 'u', Settings: 's' }
 // The bar's rows: names, and the line under them, thick under the open tab.
 export const BAR_ROWS = 2
+// An icon tab's cells: its icon with a space either side.
+const ICON_W = 3
 const cells = (text: string) => Array.from(text).length
 // Each tab's text, by the first level that fits `columns` with every tab as wide as the widest plus a gap: names,
 // else icons (a key letter in basic glyphs). Narrower still, trailing closed tabs drop: a bar never wraps. Tabs share
@@ -987,10 +988,7 @@ const rerunFailed = async ($: EngineInterface, runs: string[]) => {
 const unpinNotes = ($: EngineInterface, element?: string) => {
   if (!element?.startsWith('notes:menu') && !element?.startsWith('notes:name:') && notesEscape()) $.ui.invalidate('ui.render')
 }
-// When a tab was last picked, so an icon click does not undo a key pressed just before or during it.
-let pickedAt = -Infinity
 const pick = async ($: EngineInterface, next: Tab) => {
-  pickedAt = await $.clock.now()
   unpinNotes($)
   if (next !== 'Memory' && (await read($, tab)) === 'Memory') leaveMemory()
   if (next !== (await read($, tab)) && (await read($, modal))) await setModal($, () => null)
@@ -1023,40 +1021,6 @@ const tabCommand = (name: string) => (name === 'Settings' ? 'claudzilla-settings
 // A pane waiting for room is not shown: the person's open places it.
 const isPlaced = async ($: EngineInterface) => (await $.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced)
 const closePane = ($: EngineInterface) => $.ui.close({ id: PANE })
-// Opened before a fresh margin, so the margin, opened last, is the pane shown. Read basicGlyphs first.
-const openIcons = async (open: (args: { id: string; title: string }) => Promise<unknown>) => {
-  for (const { id, tab: one } of ICON_PANES) await open({ id, title: isBasic() ? KEYS[one] : ICON[one] }).catch(() => undefined)
-}
-// True while iconPane closes and reopens the margin: that close is no one closing the panel.
-let fronting = false
-let frontedAt = -Infinity
-// A click on an icon pane's tab shows it: its tab opens in the margin, and every pane, closed and opened again in
-// order, leaves the margin shown in front. Only a fresh open raises a pane, and only while no pane holds the keys,
-// which closing the clicked pane hands back. The tab is picked once the margin is in front again: pick's reopen and
-// focus never answer for a margin closed or behind another pane.
-// Run by a timer as well as the icon pane's draw: a tab shown again is not always drawn again.
-const iconPane = async ($: EngineInterface) => {
-  const now = await $.clock.now()
-  // A run that never finished must not block every later click; a new run waits for the last one's reopen to land.
-  if (now - frontedAt < (fronting ? 3000 : 1500)) return
-  const panes = await $.ui.panes().catch(() => [])
-  const shown = ICON_PANES.find(({ id }) => panes.find(pane => pane.id === id)?.isShown)
-  // A margin waiting for room is not shown: an icon pane in front of it is not a click.
-  if (!shown || !panes.some(pane => pane.id === PANE && pane.isPlaced)) return
-  fronting = true
-  frontedAt = now
-  try {
-    await closePane($).catch(() => undefined)
-    for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
-    await openIcons(args => $.ui.open(args))
-    const picking = pickedAt < now - 500
-    // The Settings tab takes the keys; pick skips its own reopen with focus when Settings already shows.
-    await $.ui.open(await paneArgs($, (picking ? shown.tab : await read($, tab)) === 'Settings')).catch(() => undefined)
-    if (picking) await pick($, shown.tab)
-  } finally {
-    fronting = false
-  }
-}
 // The pane's open arguments. While a Git modal is open the pane takes Escape as a close, which ui.close turns
 // into closing the modal: the engine reports Escape and the pane's close mark alike.
 // A pinned Notes menu card takes Escape too, to unpin.
@@ -1083,8 +1047,6 @@ const openPane = async ($: EngineInterface, focus = false) => {
   await $.store.set('open', true).catch(() => undefined)
   // The closed pane's card list is old: notes change while no tool call re-reads it.
   if ((await read($, tab)) === 'Notes') await rereadCards($).catch(() => undefined)
-  await basicGlyphs($)
-  await openIcons(args => $.ui.open(args))
   const opened = await $.ui.open(await paneArgs($, focus))
   // No output text: a key toggles often, and a chat row per toggle is noise.
   if (!opened.isPlaced) $.ui.toast('Margin waits: terminal too narrow.')
@@ -1246,7 +1208,6 @@ export const register: Register = (on, options) => {
       } else await built.state.set({ plugin: 'margin', key: 'paneTick' } as const, ((await built.state.get({ plugin: 'margin', key: 'paneTick' } as const)).value ?? 0) + 1)
       if (!placed) {
         await built.store.set('open', true).catch(() => undefined)
-        await openIcons(args => built.ui.open(args))
         const opened = await built.ui.open({ id: PANE, title: 'Margin', columns: 40 })
         if (!opened.isPlaced) built.ui.toast('Margin waits: terminal too narrow.')
       }
@@ -1286,8 +1247,6 @@ export const register: Register = (on, options) => {
         if ((await read($, tab)) === 'Git' && (await isPlaced($))) await Promise.all([readGh($), autoFetch($)])
       })()
     })
-    // An icon pane shown by a click hands its tab to the margin (iconPane).
-    $.clock.every(200, () => void iconPane($))
     $.clock.every(5_000, () => {
       void (async () => {
         if ((await read($, tab)) === 'Notes' && (await isPlaced($))) for (const line of await notesTick($)) t.event(line)
@@ -1300,12 +1259,7 @@ export const register: Register = (on, options) => {
     await Promise.all(notes.slice(0, -MID_TURN_SESSIONS).map(key => $.store.delete(key).catch(() => undefined)))
     if (isIntentOn) await $.tool.register(INTENT_SPEC).catch(() => undefined)
     // Opens as the last session left it; never asked yet, open. Below 144 columns (110 once asked) it waits for room.
-    // Read here as well, so the icon titles show() opens later know the glyphs.
-    await basicGlyphs($)
-    if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) {
-      await openIcons(args => $.ui.open(args))
-      await $.ui.open(await paneArgs($)).catch(() => undefined)
-    }
+    if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) await $.ui.open(await paneArgs($)).catch(() => undefined)
     // A reload or resume with the tab open: read now, not at the next prompt. After the open: before it, no pane to read for.
     $.clock.after(0, () => readOverview($))
 
@@ -1314,7 +1268,6 @@ export const register: Register = (on, options) => {
 
   // An unload (reload, crash) is no one closing it.
   on('ui.close', { id: PANE }, async ($, e, next) => {
-    if (fronting) return next(e)
     // Escape, or the close mark, while a Git modal is open: its top layer closes and the pane stays.
     if (e.origin.kind === 'person' && (await read($, modal))) {
       await setModal($, m => (m?.sub ? { ...m, sub: undefined } : null))
@@ -1328,20 +1281,8 @@ export const register: Register = (on, options) => {
     }
     resetSeeds()
     if (e.origin.kind !== 'unload') await $.store.set('open', false).catch(() => undefined)
-    const closed = await next(e)
-    // Left open, an icon pane would be shown next, and its click would reopen the margin.
-    if (e.origin.kind !== 'unload') for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
 
-    return closed
-  })
-
-  on('ui.render', { component: 'Pane' }, async ($, e, next) => {
-    const own = ICON_PANES.find(pane => pane.id === e.requestId)
-    if (!own) return next(e)
-    $.clock.after(0, () => iconPane($))
-    const { Box } = $.ui.resolve(e)
-
-    return <Box />
+    return next(e)
   })
 
   on('command.run', { command: 'margin' }, async $ => {
@@ -1892,26 +1833,53 @@ export const register: Register = (on, options) => {
     }
     const basic = await basicGlyphs($)
     const flagged = await read($, notices)
-    const bar = barLayout(e.props.bodyColumns, current, basic)
+    // The icon tabs keep the bar's right end, under the close mark; a pane too narrow for them drops them.
+    const icons = e.props.bodyColumns >= ICON_TABS.length * ICON_W + 8 ? ICON_TABS : []
+    const bar = barLayout(e.props.bodyColumns - icons.length * ICON_W, current, basic)
+    const tint = (one: Tab) => (one === current ? 'claude' : flagged.includes(one) ? 'warning' : HUD.faint)
+    // A thick accent line under the open tab, the pane border colour under the rest.
+    const under = (one: Tab, w: number) => (one === current ? <Text key={one} color="claude">{'━'.repeat(w)}</Text> : <Text key={one} color="promptBorder">{'─'.repeat(w)}</Text>)
     return (
       <Box flexDirection="column" height={Math.max(0, e.props.scroll.bodyRows)}>
-        <Box key="tabs" height={1}>
-          {bar.tabs.map(t => (
-            <Box key={`tab:${t.tab}`}>
-              {/* A Button for the open tab too, so the ring can rest on it. */}
-              <Button key={t.tab} plain onPress={t.tab === current ? () => undefined : () => pick($, t.tab)}>
-                {/* One Text with its padding, so a hover tints the whole tab in one colour. */}
-                <Text bold={t.tab === current} color={t.tab === current ? 'claude' : flagged.includes(t.tab) ? 'warning' : HUD.faint}>
-                  {' '.repeat(t.left) + t.text + ' '.repeat(t.w - t.left - cells(t.text))}
-                </Text>
-              </Button>
+        <Box height={1}>
+          <Box key="tabs">
+            {bar.tabs.map(t => (
+              <Box key={`tab:${t.tab}`}>
+                {/* A Button for the open tab too, so the ring can rest on it. */}
+                <Button key={t.tab} plain onPress={t.tab === current ? () => undefined : () => pick($, t.tab)}>
+                  {/* One Text with its padding, so a hover tints the whole tab in one colour. */}
+                  <Text bold={t.tab === current} color={tint(t.tab)}>
+                    {' '.repeat(t.left) + t.text + ' '.repeat(t.w - t.left - cells(t.text))}
+                  </Text>
+                </Button>
+              </Box>
+            ))}
+          </Box>
+          {bar.rest > 0 && <Text>{' '.repeat(bar.rest)}</Text>}
+          <Box key="icon-tabs">
+            {icons.map(one => (
+              <Box key={`tab:${one}`} hover={{ scope: `icon-name:${one}` }}>
+                <Button key={one} plain onPress={one === current ? () => undefined : () => pick($, one)}>
+                  <Text bold={one === current} color={tint(one)}>
+                    {` ${basic ? KEYS[one] : ICON[one]} `}
+                  </Text>
+                </Button>
+              </Box>
+            ))}
+          </Box>
+        </Box>
+        <Box height={1}>
+          <Box key="tabs-base">
+            {bar.tabs.map(t => under(t.tab, t.w))}
+            {bar.rest > 0 && <Text color="promptBorder">{'─'.repeat(bar.rest)}</Text>}
+          </Box>
+          <Box key="icon-base">{icons.map(one => under(one, ICON_W))}</Box>
+          {/* An icon's name under it while hovered, as the close mark's own; drawn last, so over the line. */}
+          {icons.map((one, i) => (
+            <Box key={`icon-name:${one}`} position="absolute" right={(icons.length - 1 - i) * ICON_W} display="none" hover={{ scope: `icon-name:${one}`, display: 'flex' }}>
+              <Text color={HUD.faint}>{` ${one} `}</Text>
             </Box>
           ))}
-        </Box>
-        {/* A thick accent line under the open tab, the pane border colour under the rest. */}
-        <Box key="tabs-base" height={1}>
-          {bar.tabs.map(t => (t.tab === current ? <Text key={t.tab} color="claude">{'━'.repeat(t.w)}</Text> : <Text key={t.tab} color="promptBorder">{'─'.repeat(t.w)}</Text>))}
-          {bar.rest > 0 && <Text color="promptBorder">{'─'.repeat(bar.rest)}</Text>}
         </Box>
         {/* Cut at the pane's bottom: the pane never scrolls; Overview's ⇕ shares the room. */}
         <Box key="body" flexDirection="column" width={e.props.bodyColumns} flexShrink={0} height={inner} paddingX={PAD} overflow="hidden">

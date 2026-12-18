@@ -210,6 +210,8 @@ const texts = async (ui: { drawn: () => Promise<unknown> }) => {
     if (!n || typeof n !== 'object') return
     if (Array.isArray(n)) return n.forEach(walk)
     const kids = [n.children, n.props?.children].flat().filter(x => x !== undefined && x !== null)
+    // The tab bar's underline is no Usage bar.
+    if (n.props?.key === 'icon-base') return
     if (n.type === 'Text') out.push({ text: kids.filter(x => typeof x === 'string').join(''), color: n.props?.color })
     walk(kids)
   }
@@ -387,6 +389,7 @@ const textNodes = async (ui: { drawn: () => Promise<unknown> }) => {
   const walk = (n: any) => {
     if (!n || typeof n !== 'object') return
     if (Array.isArray(n)) return n.forEach(walk)
+    if (n.props?.key === 'icon-base') return
     if (n.type === 'Text') out.push(n)
     walk([n.children, n.props?.children].flat())
   }
@@ -694,10 +697,7 @@ test('a failed read with nothing cached shows the cost log note, not the SPENT s
 const ran = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 const mountTab = async ($: Parameters<TestBody>[0], tab: 'Overview' | 'Git' | 'Usage') => {
   const ui = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
-  // Usage has no bar tab: a person reaches it with /margin-usage.
-  if (tab === 'Usage') await $.command.run({ command: 'margin-usage' })
-  else await ui.press({ key: tab })
-  await ui.redraw()
+  await ui.press({ key: tab })
   return ui
 }
 const shows = async (ui: Awaited<ReturnType<typeof mountTab>>, text: string) => (await ui.findAll({ type: 'Text', text: new RegExp(text.replace(/[$.]/g, '\\$&')) })).length > 0
