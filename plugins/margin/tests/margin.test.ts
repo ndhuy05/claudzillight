@@ -1020,20 +1020,25 @@ const shownTabIs = async ($: Parameters<TestBody>[0], margin?: Awaited<ReturnTyp
   if (await margin.find({ type: 'Text', text: /CONTEXT/ })) return 'Usage'
   return ['Overview', 'History', 'Git', 'Notes'][(await textsUnder(margin, 'tabs-base')).findIndex(t => t.color === 'claude')]
 }
-// Pane calls, as `close <id>` and `open <id>`, with the panes the engine reports.
-const paneCalls = (on: Parameters<TestBody>[1], panes: { id: string; isShown: boolean }[]) => {
+// Pane calls, as `close <id>` and `open <id>`, with the panes the engine reports. `raises`: an open with focus
+// shows that pane, as the engine does while the prompt has the keys.
+const paneCalls = (on: Parameters<TestBody>[1], panes: { id: string; isShown: boolean }[], raises = false) => {
   const calls: string[] = []
   on('ui.panes', () => ({ value: panes.map(pane => ({ ...pane, isPlaced: true })) }) as any)
   on('ui.close', (_, e: any) => (calls.push(`close ${e.id}`), { value: undefined }) as any)
-  on('ui.open', (_, e: any) => (calls.push(`open ${e.id}${e.focus ? ' focus' : ''}`), { value: { isPlaced: true } }) as any)
+  on('ui.open', (_, e: any) => {
+    calls.push(`open ${e.id}${e.focus ? ' focus' : ''}`)
+    if (raises && e.focus) for (const pane of panes) pane.isShown = pane.id === e.id
+    return { value: { isPlaced: true } } as any
+  })
   return calls
 }
-const usageInFront = [{ id: 'margin-memory', isShown: false }, { id: 'margin-usage', isShown: true }, { id: 'margin-settings', isShown: false }, { id: 'margin', isShown: false }]
+const usageInFront = () => [{ id: 'margin-memory', isShown: false }, { id: 'margin-usage', isShown: true }, { id: 'margin-settings', isShown: false }, { id: 'margin', isShown: false }]
 
 test('a click on an icon pane makes its tab the open one there, and nothing closes or opens', async ($, on) => {
   noHistory(on, null)
   const clock = mock.clock(on)
-  const calls = paneCalls(on, usageInFront)
+  const calls = paneCalls(on, usageInFront())
   const usage = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
   await clock.advance(0)
   expect(await usage.find({ type: 'Text', text: /CONTEXT/ })).toBeDefined()
@@ -1041,13 +1046,23 @@ test('a click on an icon pane makes its tab the open one there, and nothing clos
   expect(await shownTabIs($)).toBe('Usage')
 })
 
-test('a bar tab pressed in an icon pane brings the margin to the front: every pane reopens in order, the margin last', async ($, on) => {
+test('a bar tab pressed in an icon pane that holds the keys brings the margin back by reopening every pane, the margin last', async ($, on) => {
   noHistory(on, null)
   mock.clock(on)
-  const calls = paneCalls(on, usageInFront)
+  const calls = paneCalls(on, usageInFront())
   const usage = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
   await usage.press({ key: 'History' })
-  expect(calls).toEqual(['close margin', 'close margin-memory', 'close margin-usage', 'close margin-settings', 'open margin-memory', 'open margin-usage', 'open margin-settings', 'open margin'])
+  expect(calls).toEqual(['open margin focus', 'close margin', 'close margin-memory', 'close margin-usage', 'close margin-settings', 'open margin-memory', 'open margin-usage', 'open margin-settings', 'open margin'])
+  expect(await shownTabIs($)).toBe('History')
+})
+
+test('a bar tab pressed in an icon pane raises the margin in place: nothing closes, so nothing blinks', async ($, on) => {
+  noHistory(on, null)
+  mock.clock(on)
+  const calls = paneCalls(on, usageInFront(), true)
+  const usage = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
+  await usage.press({ key: 'History' })
+  expect(calls).toEqual(['open margin focus'])
   expect(await shownTabIs($)).toBe('History')
 })
 
@@ -1069,7 +1084,7 @@ test('the margin opens with no title, so its engine tab is no name', async ($, o
 test('a pick just made wins over an icon pane its raise has not hidden yet', async ($, on) => {
   noHistory(on, null)
   const clock = mock.clock(on)
-  paneCalls(on, usageInFront)
+  paneCalls(on, usageInFront())
   const margin = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
   await margin.press({ key: 'History' })
   await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })

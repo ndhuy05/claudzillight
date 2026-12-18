@@ -1065,7 +1065,11 @@ const raiseHost = async ($: EngineInterface, next: Tab, panes: UiPane[]) => {
     if (pane && (!pane.isShown || next === 'Settings')) await $.ui.open({ ...paneBase, ...to, focus: true }).catch(() => undefined)
     // Settings in the margin takes the keys there.
     else if (!pane && next === 'Settings') await $.ui.open(await paneArgs($, true)).catch(() => undefined)
-  } else if (ICON_PANES.some(({ id }) => panes.find(one => one.id === id)?.isShown)) await front($)
+  } else if (ICON_PANES.some(({ id }) => panes.find(one => one.id === id)?.isShown)) {
+    // A raise in place unless the icon pane holds the keys; only then every pane reopens, which blinks.
+    await $.ui.open(await paneArgs($, true)).catch(() => undefined)
+    if (!(await $.ui.panes().catch(() => [])).find(one => one.id === PANE)?.isShown) await front($)
+  }
 }
 // A click on an icon pane's engine tab shows that pane: its tab becomes the open one. Run by a timer, as a pane
 // shown again is not always drawn again. A pick just made wins over a pane its raise has not shown yet.
