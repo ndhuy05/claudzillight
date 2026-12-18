@@ -987,7 +987,10 @@ const rerunFailed = async ($: EngineInterface, runs: string[]) => {
 const unpinNotes = ($: EngineInterface, element?: string) => {
   if (!element?.startsWith('notes:menu') && !element?.startsWith('notes:name:') && notesEscape()) $.ui.invalidate('ui.render')
 }
+// When a tab was last picked, so an icon click does not undo a key pressed just before or during it.
+let pickedAt = -Infinity
 const pick = async ($: EngineInterface, next: Tab) => {
+  pickedAt = await $.clock.now()
   unpinNotes($)
   if (next !== 'Memory' && (await read($, tab)) === 'Memory') leaveMemory()
   if (next !== (await read($, tab)) && (await read($, modal))) await setModal($, () => null)
@@ -1046,7 +1049,7 @@ const iconPane = async ($: EngineInterface) => {
     for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
     await openIcons(args => $.ui.open(args))
     await $.ui.open(await paneArgs($)).catch(() => undefined)
-    await pick($, shown.tab)
+    if (pickedAt < now - 500) await pick($, shown.tab)
   } finally {
     fronting = false
   }

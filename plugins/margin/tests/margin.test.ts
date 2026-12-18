@@ -1029,6 +1029,20 @@ test('a shown icon pane opens its tab in the margin and brings the margin back t
   expect(await margin.find({ type: 'Text', text: /CONTEXT/ })).toBeDefined()
 })
 
+test('a tab picked just before the icon pane is noticed stays: the margin comes to the front on it', async ($, on) => {
+  noHistory(on, null)
+  const clock = mock.clock(on)
+  on('ui.panes', () => ({ value: [{ id: 'margin-usage', isShown: true, isPlaced: true }, { id: 'margin', isShown: false, isPlaced: true }] }) as any)
+  on('ui.close', () => ({ value: undefined }) as any)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as any)
+  const margin = await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin' })
+  await margin.press({ key: 'History' })
+  await $.ui.mount({ plugin: 'margin', surface: 'terminal', component: 'Pane', props, requestId: 'margin-usage' })
+  await clock.advance(0)
+  await margin.redraw()
+  expect(await margin.find({ type: 'Text', text: /CONTEXT/ })).toBeUndefined()
+})
+
 // No test raises a person's close; another plugin's close takes the same path.
 const closer = { name: 'closer', register: (on => { on('command.run', { command: 'close-panel' }, async $ => (await $.ui.close({ id: 'margin' }), {})) }) as Register }
 test('closing the margin closes the icon panes too', { plugins: [closer] }, async ($, on) => {
