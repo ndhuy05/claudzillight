@@ -786,7 +786,7 @@ export const register: Register = on => {
     // A resume can keep the chat on screen with its row ids: those rows redraw only after the next prompt's card, so
     // placed again they would take its join. The rows of another chat place themselves as they draw.
     if (e.reason !== 'resume') {
-      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, promptReply, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, breaks]) rows.clear()
+      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, breaks]) rows.clear()
       redrawAll = () => {}
       corners.clear()
       section = { open: false, n: 0 }
@@ -869,8 +869,6 @@ export const register: Register = on => {
     return images === undefined ? 0 : images + rowLines(scans.get(transcriptPath)?.rows.get(id.slice(0, ID_PREFIX)), columns)
   }
   const joinRow = new Map<string, string>()
-  // Prompt id to the reply text drawn right after it.
-  const promptReply = new Map<string, string>()
   // Placed AssistantMessage rows.
   const replies = new Set<string>()
   // Which row joins each prompt card to the rail, and the corner the card drew, so a card left unjoined can be traced back.
@@ -894,8 +892,6 @@ export const register: Register = on => {
   // Rows whose calls' transcript read is under way.
   const seeking = new Set<string>()
   let prevRow: string | undefined
-  // The first row drawn after a reload or resume: nothing records the row above it, but the rail runs through the gap.
-  let reopenedAt: string | undefined
   let redrawAll = () => {}
   const frameOf = (id: string) => frames.get(id) ?? runs.get(id)?.frame
   // Each member's latest props, by tool_use_id, and the row that draws it: the fold's calls come from here.
@@ -1474,8 +1470,6 @@ export const register: Register = on => {
     // A message whose text came after rows drawn below it sits above them: it is no row's neighbour.
     if (!(e.component === 'AssistantMessage' && late.get(e.requestId)?.rows.length)) {
       if (prevRow) rowBefore.set(e.requestId, prevRow)
-      // Only reopen() leaves a section open with no prompt or reply counted in it.
-      else if (section.open && !section.n) reopenedAt = e.requestId
       prevRow = e.requestId
     } else if (late.get(e.requestId)?.prev) {
       // It still sits below the row drawn before its first, empty draw: the rail's gap row reads that row.
@@ -1554,7 +1548,6 @@ export const register: Register = on => {
       if (origin?.kind === 'composer' || (origin?.kind === 'plugin' && origin.asUser)) { prompts.set(e.requestId, e.props.text); lastRow = e.requestId }
       // A peer message waiting in the queue draws a preview row too, so only Claude's text takes the join from the card.
       else if (e.component === 'AssistantMessage' && lastRow && prompts.has(lastRow)) {
-        if (e.viewport?.isFullscreen && !promptReply.has(lastRow)) { promptReply.set(lastRow, e.requestId); redraw() }
         lastRow = undefined
       }
     }
@@ -1588,8 +1581,6 @@ export const register: Register = on => {
       let dropped: string | undefined
       for (const id of early.rows) { const f = frameOf(id); if (f?.n === n) { f.n = section.n; moved++; if (promptBefore.has(id)) { dropped = promptBefore.get(id)!; joinNote('drop', dropped, { row: id }) } framedAfter.delete(promptBefore.get(id) ?? ''); joinRow.delete(promptBefore.get(id) ?? ''); promptBefore.delete(id) } }
       if (moved) {
-        // The join dropped above goes to this reply, which now sits right below that prompt, as on the path above.
-        if (dropped && e.viewport?.isFullscreen && !promptReply.has(dropped)) promptReply.set(dropped, e.requestId)
         for (const rest of late.values()) if (rest.n === n) rest.n = section.n
         const last = tails.get(n)
         if (last) tails.set(section.n, last)
