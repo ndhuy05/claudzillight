@@ -48,7 +48,15 @@ export const barLayout = (columns: number, open: Tab, basic: boolean) => {
     tabs = tabs.filter((_, i) => i !== at)
   }
   const w = Math.max(Math.floor(columns / tabs.length), ...tabs.map(t => t.w))
-  return { tabs: tabs.map(t => ({ ...t, w, left: Math.floor((w - t.w) / 2) })), rest: Math.max(0, columns - tabs.length * w) }
+  // A tab with an odd spare takes one leftover cell, else gives one up when 3+ spare, so its text sits exactly centred;
+  // a lone spare with no leftover stays as the gap. Freed cells go back two at a time, so the bar still fills the width.
+  let rest = Math.max(0, columns - tabs.length * w)
+  const placed = tabs.map(t => {
+    const odd = (w - t.w) % 2 ? (rest > 0 ? (rest--, 1) : w - t.w > 1 ? (rest++, -1) : 0) : 0
+    return { ...t, w: w + odd, left: Math.floor((w + odd - t.w) / 2) }
+  })
+  for (const t of placed) if (rest >= 2 && t.w < w) ((t.w += 2), (t.left += 1), (rest -= 2))
+  return { tabs: placed, rest }
 }
 const MAX_PROMPTS = 100
 // Built-in tools that never change files: their calls leave the Git tab's reads standing.
