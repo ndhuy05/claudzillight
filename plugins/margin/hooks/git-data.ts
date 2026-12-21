@@ -347,9 +347,8 @@ export const parseCommitView = (message: string, nameStatusZ: string, numstatZ: 
 }
 
 // A CHANGES row's key: the engine takes hover scopes of at most 64 characters, so a long path goes by its FNV-1a hash.
-export const fnv1a = (text: string) => {
+export const fileKey = (path: string) => {
   let h = 0x811c9dc5
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
-  return (h >>> 0).toString(16).padStart(8, '0')
+  for (let i = 0; i < path.length; i++) h = Math.imul(h ^ path.charCodeAt(i), 0x01000193)
+  return `f:${(h >>> 0).toString(16).padStart(8, '0')}`
 }
-export const fileKey = (path: string) => `f:${fnv1a(path)}`

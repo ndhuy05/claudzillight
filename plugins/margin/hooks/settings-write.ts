@@ -95,31 +95,6 @@ const joinPath = (dir: string, p: string) => {
 }
 const dirOf = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/'
 
-export async function editFile($: EngineInterface, file: string, edit: (text: string | undefined, dest: string) => { text: string } | { refused: string }): Promise<{ dest: string } | { refused: string }> {
-  const run = (...argv: string[]) => $.process.run(argv)
-  let dest = file
-  const stat = await $.fs.stat(file, { resolve: true }).catch(() => undefined)
-  if (!stat) {
-    // A dangling link makes stat reject: its readlink target is still the file to write.
-    const link = await run('readlink', file)
-    if (link.exitCode === 0) dest = joinPath(dirOf(file), link.stdout.trim())
-  } else if (stat.isLink) {
-    if (stat.realPath) dest = stat.realPath
-    else dest = joinPath(dirOf(file), (await run('readlink', file)).stdout.trim())
-  }
-  const text = (await $.fs.exists(dest)) ? await $.fs.read(dest) : undefined
-  const set = edit(text, dest)
-  if ('refused' in set) return set
-
-  const tmp = `${dirOf(dest)}/.${dest.slice(dest.lastIndexOf('/') + 1)}.claudzilla`
-  await $.fs.write(tmp, set.text)
-  if ((await run('mv', '-f', tmp, dest)).exitCode !== 0) {
-    await run('rm', '-f', tmp)
-    return { refused: `Could not write ${dest}.` }
-  }
-  return { dest }
-}
-
 export async function save($: EngineInterface, row: Row, value: unknown, layers: Record<Layer, unknown>, cwd: string): Promise<{ saved: string } | { refused: string }> {
   const target = targetFor(row, resolve(row, layers).from)
   const run = (...argv: string[]) => $.process.run(argv)
@@ -145,8 +120,26 @@ export async function save($: EngineInterface, row: Row, value: unknown, layers:
       if (!(await $.fs.exists(dir))) await run('mkdir', '-p', dir)
     }
 
-    const done = await editFile($, file, (text, dest) => setValue(text, row.path, value, valueBelow(row, layers, target), dest))
-    if ('refused' in done) return done
+    let dest = file
+    const stat = await $.fs.stat(file, { resolve: true }).catch(() => undefined)
+    if (!stat) {
+      // A dangling link makes stat reject: its readlink target is still the file to write.
+      const link = await run('readlink', file)
+      if (link.exitCode === 0) dest = joinPath(dirOf(file), link.stdout.trim())
+    } else if (stat.isLink) {
+      if (stat.realPath) dest = stat.realPath
+      else dest = joinPath(dirOf(file), (await run('readlink', file)).stdout.trim())
+    }
+    const text = (await $.fs.exists(dest)) ? await $.fs.read(dest) : undefined
+    const set = setValue(text, row.path, value, valueBelow(row, layers, target), dest)
+    if ('refused' in set) return set
+
+    const tmp = `${dirOf(dest)}/.${dest.slice(dest.lastIndexOf('/') + 1)}.claudzilla`
+    await $.fs.write(tmp, set.text)
+    if ((await run('mv', '-f', tmp, dest)).exitCode !== 0) {
+      await run('rm', '-f', tmp)
+      return { refused: `Could not write ${dest}.` }
+    }
     return { saved: await display($, target) }
   } catch (err) {
     return { refused: `Could not write ${await display($, target)}: ${(err as Error).message}` }

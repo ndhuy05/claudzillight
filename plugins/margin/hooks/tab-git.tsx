@@ -1,10 +1,10 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, RenderSurface } from 'claude-code'
+import type { EngineInterface } from 'claude-code'
 
 import type { Check, CheckState, CommitView, Counts, Gh, LogRow, Modal, ModalKey, Op, Pr, PrState, PrView, Stage, Word } from '../types'
 import { LOG_FORMAT, age, ago, branches, cutMiddle, fetchDue, fileKey, incomingPrs, ownPrs, parseHead, parseLog, parseMerge, parseNumstat, parseRebase, parseShortstat, parseStatusZ, printable, sortChecks, stashCount, syncMark, treeRows, untrackedFlag, worktrees, worst } from './git-data'
-import { AHEAD, BEHIND, DIMMED, HUD, LIT, PAD, PILL_BG, PILL_CAPS, SCOPE, STATUS, TYPES, basicGlyphs, nf, capped, card as kitCard, clock, configDir, contentFrame, counted as kitCounted, cues, dayName, dim, drawLayer as kitDrawLayer, emptyNote, fade, fadeBg, fit, flashCopied, heading as kitHeading, mdBody, kv as kitKv, line as kitLine, modalFrame, modalZone, nudge, readTheme, row as kitRow, rowHovers, stackFrame, toPieces, colWidth, zoneWindow } from './kit'
-import type { Frame, Layer, LayerCtx, LazyRow, Piece, RowCtx, TabCtx, TabDraw, Zone } from './kit'
+import { AHEAD, BEHIND, DIMMED, HUD, LIT, PAD, PILL_BG, PILL_CAPS, SCOPE, STATUS, TYPES, basicGlyphs, nf, capped, card as kitCard, clock, configDir, contentFrame, counted as kitCounted, cues, dayName, dim, drawLayer as kitDrawLayer, emptyNote, fade, fadeBg, fit, heading as kitHeading, mdBody, kv as kitKv, line as kitLine, modalFrame, modalZone, nudge, readTheme, row as kitRow, rowHovers, stackFrame, toPieces, colWidth, zoneWindow } from './kit'
+import type { Frame, Layer, LayerCtx, Piece, RowCtx, TabCtx, TabDraw, Zone } from './kit'
 
 const submitted = atom({ plugin: 'margin', key: 'submitted' } as const, 0)
 const toolCalls = atom({ plugin: 'margin', key: 'toolCalls' } as const, 0)
@@ -111,47 +111,24 @@ function readGit($: EngineInterface) {
 }
 // Kept until a tool call or a prompt may have changed the repo, or the tab is picked again: a chat
 // scroll or a drag redraws the pane many times a second. `signal`: the draw that started the runs.
-// `lost`: settled with a run unanswered while its draw was already dropped, so it says nothing about the repo.
-let gitRead: { key: string; signal: AbortSignal; runs: ReturnType<typeof readGit>; settled: boolean; lost?: boolean; redraw?: boolean } | undefined
-// The last read not lost, a failed one included: a draw takes it while the next read is still going, a slow git never holds the tab.
-let lastGit: { key: string; runs: Awaited<ReturnType<typeof readGit>> } | undefined
-function startRead($: EngineInterface, key: string, signal: AbortSignal) {
-  const read: NonNullable<typeof gitRead> = { key, signal, runs: readGit($), settled: false }
-  void read.runs.then(runs => ((read.settled = true), (read.lost = runs.some(run => !run) && read.signal.aborted)), () => { read.settled = true })
-  return read
-}
+let gitRead: { key: string; signal: AbortSignal; runs: ReturnType<typeof readGit> } | undefined
 // One page of COMMITS from its first, with a page more: a window of up to PAGE rows starting in the
 // page fits whole. Kept as gitRead is, per page.
 function readLog($: EngineInterface, page: number) {
   return $.process.run(['git', 'log', '--decorate=full', `--skip=${page * PAGE}`, `-${2 * PAGE}`, `--format=${LOG_FORMAT}`]).catch(() => undefined)
 }
 let logRead: { key: string; signal: AbortSignal; run: ReturnType<typeof readLog> } | undefined
-// The commit card's file and line counts, per commit: a commit's never change. A merge counts against its first parent.
+// The commit card's file and line counts, per commit, read for the rows drawn only: a commit's never change.
+// A merge counts against its first parent.
 type Stat = { files: number; add: number; del: number }
 const stats = new Map<string, Stat>()
-// Commits a read answered, counts or none: asked again, a commit git gives no counts for would redraw forever.
-const statsAsked = new Set<string>()
-let statsRun: Promise<void> | undefined
-// Each commit card's rows, kept while what they show holds, so kit's card keeps its layout: a wheel notch builds only
-// the card of the row it brings in.
-const commitCards = new Map<string, { memo: string; rows: JSX.Element[] }>()
-// Reads the counts `shas` lack outside the draw, one read at a time, and redraws once they land: awaited, a read
-// per wheel notch would hold each draw back ~30 ms. A failed read redraws nothing, so the next draw tries again.
-function readStats($: EngineInterface, shas: string[]) {
-  const missing = shas.filter(sha => !stats.has(sha) && !statsAsked.has(sha))
-  if (!missing.length || statsRun) return
-  statsRun = $.process
-    .run(['git', 'log', '--no-walk', '--shortstat', '--diff-merges=first-parent', '--format=%x1e%H', ...missing])
-    .then(run => {
-      if (run.exitCode) return
-      for (const [sha, one] of parseShortstat(run.stdout)) stats.set(sha, one)
-      for (const sha of missing) statsAsked.add(sha)
-      // Cleared first, so the redraw can start the next read.
-      statsRun = undefined
-      $.ui.invalidate('ui.render')
-    })
-    .catch(() => undefined)
-    .finally(() => (statsRun = undefined))
+async function readStats($: EngineInterface, shas: string[]) {
+  const missing = shas.filter(sha => !stats.has(sha))
+  if (missing.length) {
+    const run = await $.process.run(['git', 'log', '--no-walk', '--shortstat', '--diff-merges=first-parent', '--format=%x1e%H', ...missing]).catch(() => undefined)
+    if (run?.exitCode === 0) for (const [sha, one] of parseShortstat(run.stdout)) stats.set(sha, one)
+  }
+  return stats
 }
 // Untracked files' line counts, as `wc -l -c` gives them: only the rows drawn, and none for a file over 1 MiB.
 const WC_MAX = 1 << 20
@@ -207,9 +184,7 @@ async function readOp($: EngineInterface, dir: string, names: string[], branch: 
 }
 // For `pick`: an importer cannot assign these.
 export function resetGitReads() {
-  gitRead = lastGit = logRead = opRead = prRead = wcRead = branchRead = treeRead = undefined
-  statsAsked.clear()
-  commitCards.clear()
+  gitRead = logRead = opRead = prRead = wcRead = branchRead = treeRead = undefined
 }
 
 export type GitCtx = TabCtx & {
@@ -223,32 +198,15 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
   const { Box, Button, Link, Text } = ctx.el
   const Client = 'Client' in ctx.el ? ctx.el.Client : undefined
   const { props } = ctx
-  const copyFence = (key: string, text: string, surface: RenderSurface) =>
-    void $.ui.copy({ text, surface }).catch(() => undefined).then(r => r?.isCopied && flashCopied($, key, () => $.ui.invalidate('ui.render')))
   const drawn: Zone[] = []
-  const readKey = `${await $.session.id()}:${await read($, submitted)}:${await read($, toolCalls)}`
-  if (gitRead?.key !== readKey) gitRead = startRead($, readKey, ctx.signal)
-  // A lost read is read again here, so the draw below can still take the last read.
-  else if (gitRead.lost && !ctx.signal.aborted && lastGit) gitRead = startRead($, readKey, ctx.signal)
-  let runs: Awaited<ReturnType<typeof readGit>>
-  // Dependents are cached by key: a draw from the last read keeps that read's key, so they are not recomputed from stale runs.
-  let key = readKey
-  if (!gitRead.settled && lastGit) {
-    ;({ runs, key } = lastGit)
-    if (!gitRead.redraw) {
-      gitRead.redraw = true
-      void gitRead.runs.then(() => $.ui.invalidate('ui.render'))
-    }
-  } else {
+  const key = `${await $.session.id()}:${await read($, submitted)}:${await read($, toolCalls)}`
+  if (gitRead?.key !== key) gitRead = { key, signal: ctx.signal, runs: readGit($) }
+  let runs = await gitRead.runs
+  // A draw dropped mid-read (a newer one began, the pane closed) takes the git runs still going down
+  // with it: any of them unanswered, the draw on screen reads again.
+  if (runs.some(run => !run) && gitRead.signal.aborted && !ctx.signal.aborted) {
+    gitRead = { key, signal: ctx.signal, runs: readGit($) }
     runs = await gitRead.runs
-    // A draw dropped mid-read (a newer one began, the pane closed) takes the git runs still going down
-    // with it: any of them unanswered, the draw on screen reads again.
-    if (runs.some(run => !run) && gitRead.signal.aborted && !ctx.signal.aborted) {
-      gitRead = startRead($, readKey, ctx.signal)
-      runs = await gitRead.runs
-    }
-    // A read that failed for real is kept too: a `cd` out of the repo must not bring the old repo's rows back.
-    if (!gitRead.lost) lastGit = { key: readKey, runs }
   }
   const [status, diff, unpushed, count, remote, gitDir, stash, refs, worktreeRun] = runs
   const now = await $.clock.now()
@@ -419,10 +377,7 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
   // Every loaded commit's age right-aligned in one column, so the cut holds while scrolling: subjects stop 2 before it.
   const ageW = colWidth(commits.map(c => age(c.at, now)))
   const commitsAt0 = topRows + 2 + (files.length ? changesRows + 2 : 0) + (commitsW.above ? 1 : 0)
-  // A drawn row with no counts reads the loaded rows from a screen above to a screen below the drawn ones, so the
-  // next screen of wheel notches reads none.
-  const atRow = commitsW.top - page * PAGE
-  if (shownCommits.some(c => !stats.has(c.full))) readStats($, commits.slice(Math.max(0, atRow - commitsW.shown), atRow + 2 * commitsW.shown).map(c => c.full))
+  const commitStats = shownCommits.length ? await readStats($, shownCommits.map(c => c.full)) : stats
   // The CHANGES rows drawn: a deleted file has nothing to open, so no act; untracked ones count their lines.
   const shownChanges = changes.slice(changesW.top, changesW.top + changesW.shown)
   const changesCues = cues(ctx.el, 'changes', room + 3, changesW, to => update($, scrolled, top => ({ ...top, changes: to })), true, true, PAD)
@@ -472,7 +427,7 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
   }
   const lower = [
     ...shownChanges.map((c, i) => ({ key: fileKey(c.path), zone: 'changes', at: topRows + 2 + (changesW.above ? 1 : 0) + i, n: pillRows(c).length })),
-    ...shownCommits.map((c, j) => ({ key: commitKey(c.full), zone: 'commits', at: commitsAt0 + j, n: 1 + (c.refs.length || c.tags.length ? 1 : 0) + (stats.has(c.full) ? 1 : 0) })),
+    ...shownCommits.map((c, j) => ({ key: commitKey(c.full), zone: 'commits', at: commitsAt0 + j, n: 1 + (c.refs.length || c.tags.length ? 1 : 0) + (commitStats.has(c.full) ? 1 : 0) })),
   ]
   const upOf = (at: number, n: number) => at + 4 + n > tabRows
   const lines = [...topLines, ...lower.map(l => [l.key])]
@@ -545,7 +500,7 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
   const lastChangeLine = lastChange && underLast && !upOf(lastChange.at, lastChange.n) ? `line:${topLines.length + lower.indexOf(lastChange)}` : undefined
   const layers: { m?: Layer; s?: Layer } = {}
   const lc: LayerCtx = { el: ctx.el, layers, setModal: change => ctx.setModal(change) }
-  const drawLayer = (layer: 'm' | 's', f: Frame, at: { top: number; left: number }, acts: JSX.Element[], pin: JSX.Element[], rows: LazyRow[], top: number, centre?: number) =>
+  const drawLayer = (layer: 'm' | 's', f: Frame, at: { top: number; left: number }, acts: JSX.Element[], pin: JSX.Element[], rows: JSX.Element[], top: number, centre?: number) =>
     kitDrawLayer($, lc, layer, f, at, acts, pin, rows, top, centre)
   // A commit subject as COMMITS colours it: the type in its colour, the scope grey, the rest plain.
   const subjectTexts = (text: string, room = Infinity, bold = false) => {
@@ -931,7 +886,7 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
   // A check: its mark and name, its run time at the right.
   const checkLine = (c: Check) => line([<Text> </Text>, glyph(c.state), <Text>{` ${c.name}`}</Text>], <Text color={c.state === 'run' ? 'claude' : HUD.faint}>{c.time}</Text>)
   // `full`: the rows a stacked modal shows at its own width, where they wrap to it.
-  type Section = { label: string; right?: JSX.Element; rows: LazyRow[]; shown?: JSX.Element[]; from?: number; full?: (inner: number) => LazyRow[] }
+  type Section = { label: string; right?: JSX.Element; rows: JSX.Element[]; shown?: JSX.Element[]; from?: number; full?: (inner: number) => JSX.Element[] }
   // A modal of sections under a head: each list capped, "show all" opening it whole in a stacked modal.
   const sectionModal = (head: JSX.Element[], sections: Section[], acts: JSX.Element[], subActs: (label: string) => JSX.Element[]) => {
     const rows = [
@@ -963,8 +918,8 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
     const ended = pr.state === 'merged' || pr.state === 'closed'
     const checks = sortChecks(ended ? pr.checks.map(c => (c.state === 'run' ? { ...c, state: 'ok' as const, time: '' } : c)) : pr.checks)
     const passed = checks.filter(c => c.state === 'ok').length
-    const descRows = (width: number, layer: 'm' | 's' = 's') => mdBody(ctx.el, view?.body ?? '', width, copyFence, layer)
-    const desc = descRows(inner, 'm')
+    const descRows = (width: number) => mdBody(ctx.el, view?.body ?? '', width)
+    const desc = descRows(inner)
     // A failed check's last log lines, red-edged under its row at the name's column: the row names the check.
     const logged = view?.log && checks.find(c => c.name === view.log!.check)
     const withLog = (list: Check[]) =>
@@ -1048,7 +1003,7 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
     const files = (width: number, layer: 'm' | 's' = 's') =>
       (view?.files ?? []).map(f => fileRow(<Text color={STATUS[f.status] ?? HUD.faint}>{` ${f.status}`}</Text>, f.path, f.additions, f.deletions, width, layer, f.status === 'D', cols))
     const sections: Section[] = [
-      ...(view?.body ? [{ label: 'DESCRIPTION', rows: mdBody(ctx.el, view.body, inner, copyFence), full: (width: number) => mdBody(ctx.el, view.body, width, copyFence, 's') }] : []),
+      ...(view?.body ? [{ label: 'DESCRIPTION', rows: mdBody(ctx.el, view.body, inner), full: (width: number) => mdBody(ctx.el, view.body, width) }] : []),
       ...(view
         ? [{
             label: 'FILES',
@@ -1391,21 +1346,22 @@ export async function draw($: EngineInterface, ctx: GitCtx): Promise<TabDraw> {
               <Text color={isLocal ? undefined : HUD.faint}>{rest}</Text>,
             ]
           : [<Text>  </Text>, <Text color={isLocal ? undefined : HUD.faint}>{shown}</Text>]
-        const stat = stats.get(full)
+        const stat = commitStats.get(full)
         // The author gives way first: the age and counts stay whole. `commit` or `changes`, and 2 more, sets the label.
         const authorRoom = cardWidth - 4 - (stat ? 9 : 8) - 2 - when.length - short.length - 4
-        const memo = JSON.stringify([when, authorRoom, hd.name, refs, tags, stat])
-        const kept = commitCards.get(full)
-        const rows =
-          kept?.memo === memo
-            ? kept.rows
-            : [
-                kv('commit', <Text><Text color="claude">{short}</Text><Text color={HUD.faint}>{' by '}</Text><Text>{fit(author, Math.max(1, authorRoom))}</Text></Text>, <Text color={HUD.faint}>{when}</Text>),
-                ...(refs.length || tags.length ? [kv('refs', <Text>{refTexts(refs, tags)}</Text>)] : []),
-                ...(stat ? [kv('changes', <Text>{counted(plural(stat.files, 'file'))}</Text>, churnOf(stat.add, stat.del))] : []),
-              ]
-        if (kept?.memo !== memo) commitCards.set(full, { memo, rows })
-        return topRow(commitKey(full), left, [<Text color={HUD.faint}>{when}</Text>], card(`card:${commitKey(full)}`, commitsAt0 + j, 'center', ...rows))
+        return topRow(
+          commitKey(full),
+          left,
+          [<Text color={HUD.faint}>{when}</Text>],
+          card(
+            `card:${commitKey(full)}`,
+            commitsAt0 + j,
+            'center',
+            kv('commit', <Text><Text color="claude">{short}</Text><Text color={HUD.faint}>{' by '}</Text><Text>{fit(author, Math.max(1, authorRoom))}</Text></Text>, <Text color={HUD.faint}>{when}</Text>),
+            ...(refs.length || tags.length ? [kv('refs', <Text>{refTexts(refs, tags)}</Text>)] : []),
+            ...(stat ? [kv('changes', <Text>{counted(plural(stat.files, 'file'))}</Text>, churnOf(stat.add, stat.del))] : []),
+          ),
+        )
       })}
       {commitsW.below > 0 && commitsCues.down}
       {cards}

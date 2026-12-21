@@ -1,27 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { modalZone } from '../hooks/kit'
 import { capped, contentFrame, insets, modalFrame, scrollWindow, stackFrame } from '../hooks/modal'
-
-test('modal wheel steps before the next draw all count, the first from the row drawn', async () => {
-  const held = new Map<string, any>([['modal', { key: 'k', top: -1 }]])
-  const $ = {
-    state: {
-      get: async (a: { key: string }) => ({ value: held.get(a.key), version: 1 }),
-      set: async (a: { key: string }, value: unknown) => (held.set(a.key, value), { isSet: true, version: 2 }),
-    },
-  } as any
-  const frame = { top: 0, left: 0, width: 20, height: 10 }
-  const m = modalZone($, 'Git', { m: { frame, top: 4, end: 20 } })!
-  await m.wheel(2)
-  await m.wheel(3)
-  expect(held.get('modal').top).toBe(9)
-  held.set('modal', { key: 'k', top: 9, sub: { key: 's', top: -1 } })
-  const s = modalZone($, 'Git', { m: { frame, top: 9, end: 20 }, s: { frame, top: 0, end: 4 } })!
-  await s.wheel(1)
-  await s.wheel(2)
-  expect(held.get('modal')).toEqual({ key: 'k', top: 9, sub: { key: 's', top: 3 } })
-})
 
 test('insets are 5% across and 3% down, whole cells, at least 1', () => {
   expect(insets(67, 40)).toEqual({ x: 3, y: 1 })

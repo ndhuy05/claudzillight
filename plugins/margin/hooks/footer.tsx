@@ -1,12 +1,8 @@
 import type { ClientModule } from 'claude-code'
 
-import { leftPad, stackedRows } from './meters'
-import type { MeterColours } from './meters'
-
 type Piece = { text: string; color?: string; dimColor?: boolean }
 export type FooterState = 'working' | 'planning' | 'waiting' | 'done' | 'stopped'
-export type Stacked = { cost: { spent: number | null; est: number }; time: { est: number }; colours: MeterColours } | { sizing: true; colours: MeterColours }
-export type FooterProps = { state: FooterState; color: string; since: number; now: number; at?: number; end?: string; right: Piece[]; faint: string; clockColor: string; stacked?: Stacked }
+export type FooterProps = { state: FooterState; color: string; since: number; now: number; at?: number; end?: string; right: Piece[]; faint: string; clockColor: string; due?: { at: number; label: string }; over?: string }
 
 export const TICK = 120
 const STATES = {
@@ -15,11 +11,6 @@ const STATES = {
   waiting: { frames: ['•∙∙', '∙•∙', '∙∙•', '∙•∙'], every: 3, word: 'waiting', lead: 'for' },
   done: { frames: ['✓'], every: 1, word: 'done', lead: 'in' },
   stopped: { frames: ['■'], every: 1, word: 'stopped', lead: 'after' },
-}
-
-export const leftColumn = (state: FooterState, steps: number): number => {
-  const s = STATES[state]
-  return Math.max(Math.max(...s.frames.map(f => f.length)) + 1 + s.word.length, steps)
 }
 
 // Compact units: 4s, 1m 4s, 1h 2m 5s; seconds stay, as the counter ticks each second.
@@ -36,24 +27,28 @@ export const footerParts = (p: FooterProps, tick: number, now: number, columns: 
   const left = `${s.frames[Math.floor(tick / s.every) % s.frames.length]} ${s.word}`
   const rightLen = p.right.reduce((n, x) => n + x.text.length, 0)
   const end = p.at ?? now
-  const counter = p.since > 0 && p.since <= end ? duration(end - p.since) : undefined
-  const lead = s.lead
-  const clock = p.at !== undefined && p.end ? p.end : undefined
-  const midLen = counter ? lead.length + 1 + counter.length + (clock ? 4 + clock.length : 0) : 0
+  const live = p.due && (p.state === 'working' || p.state === 'planning')
+  const late = live && now > p.due!.at ? `${Math.ceil((now - p.due!.at) / 60000)}m over` : undefined
+  const counter = live ? (late ? `${p.due!.label},` : `~${p.due!.label}`) : p.since > 0 && p.since <= end ? duration(end - p.since) : undefined
+  const lead = live ? (late ? 'due' : 'done') : s.lead
+  const clock = !live && p.at !== undefined && p.end ? p.end : undefined
+  const midLen = counter ? lead.length + 1 + counter.length + (clock ? 4 + clock.length : 0) + (late ? 1 + late.length : 0) : 0
   const start = Math.floor((columns - midLen) / 2)
   const leftMax = Math.max(...s.frames.map(f => f.length)) + 1 + s.word.length
-  const fits = start > leftMax && start + midLen < columns - rightLen
-  const mid = counter && fits ? { lead, counter, clock } : undefined
+  const fits = start > leftMax && start + midLen < (live ? columns : columns - rightLen)
+  const mid = counter && fits ? { lead, counter, clock, over: late } : undefined
+  const showRight = !live || !mid || start + midLen < columns - rightLen
   return {
     left,
     mid,
-    gap: mid ? [start - left.length, columns - rightLen - start - midLen] : [Math.max(1, columns - left.length - rightLen)],
+    gap: mid ? [start - left.length, columns - (showRight ? rightLen : 0) - start - midLen] : [Math.max(1, columns - left.length - rightLen)],
+    showRight,
   }
 }
 
 export const footerRow = (el: { Box: any; Text: any }, p: FooterProps, tick: number, now: number, columns: number) => {
   const { Box, Text } = el
-  const { left, mid, gap } = footerParts(p, tick, now, columns)
+  const { left, mid, gap, showRight } = footerParts(p, tick, now, columns)
   return (
     <Box height={1} flexGrow={1} overflow="hidden">
       <Text key="state" color={p.color}>{left}</Text>
@@ -61,49 +56,14 @@ export const footerRow = (el: { Box: any; Text: any }, p: FooterProps, tick: num
       {mid && (
         <Text>
           <Text color={p.faint}>{`${mid.lead} `}</Text>
-          <Text>{mid.counter}</Text>
+          <Text color={mid.lead === 'done' || mid.lead === 'due' ? p.clockColor : undefined}>{mid.counter}</Text>
+          {mid.over && <Text color={p.over}>{` ${mid.over}`}</Text>}
           {mid.clock && <Text color={p.faint}>{' at '}</Text>}
           {mid.clock && <Text color={p.clockColor}>{mid.clock}</Text>}
         </Text>
       )}
       {mid && <Text>{' '.repeat(gap[1])}</Text>}
-      {p.right.length > 0 && <Text key="count">{p.right.map(({ text, ...style }) => <Text {...style}>{text}</Text>)}</Text>}
-    </Box>
-  )
-}
-
-// Two rows: state and steps left of a │, the cost and time bars right. Time spent reads `p.at` once the turn ended, else `now`.
-export const stackedFooter = (el: { Box: any; Text: any }, p: FooterProps, tick: number, now: number, columns: number) => {
-  const { Box, Text } = el
-  const s = p.stacked!
-  const stepsLen = p.right.reduce((n, x) => n + x.text.length, 0)
-  const col = leftColumn(p.state, stepsLen)
-  const { left } = footerParts(p, tick, now, columns)
-  const side = (len: number) => [leftPad(col, len), col - len - leftPad(col, len)]
-  const [lp, lr] = side(left.length)
-  const [sp, sr] = side(stepsLen)
-  const room = columns - col - 3
-  const [a, b] = 'sizing' in s
-    ? stackedRows(room, null, null, s.colours)
-    : stackedRows(room, { spent: s.cost.spent, est: s.cost.est }, { spent: Math.max(0, (p.at ?? now) - p.since), est: s.time.est }, s.colours)
-  const divider = <Text color="promptBorder">{' │ '}</Text>
-  const pieces = (xs: { text: string; color?: string; dimColor?: boolean }[]) => xs.map(({ text, ...style }, i) => <Text key={i} {...style}>{text}</Text>)
-  return (
-    <Box flexDirection="column" height={2} flexGrow={1}>
-      <Box key="footer-row-0" height={1} overflow="hidden">
-        <Text>{' '.repeat(lp)}</Text>
-        <Text color={p.color}>{left}</Text>
-        <Text>{' '.repeat(lr)}</Text>
-        {divider}
-        {pieces(a)}
-      </Box>
-      <Box key="footer-row-1" height={1} overflow="hidden">
-        <Text>{' '.repeat(sp)}</Text>
-        {pieces(p.right)}
-        <Text>{' '.repeat(sr)}</Text>
-        {divider}
-        {pieces(b)}
-      </Box>
+      {showRight && p.right.length > 0 && <Text key="count">{p.right.map(({ text, ...style }) => <Text {...style}>{text}</Text>)}</Text>}
     </Box>
   )
 }
@@ -120,8 +80,7 @@ const Footer: ClientModule<FooterProps, { tick: number; live: boolean; seen: num
       if (at?.live) surface.setState({ ...at, tick: at.tick + 1 })
     })
   if (state !== old) surface.setState(state)
-  const now = p.now + (state.tick - state.base) * TICK
-  return (p.stacked ? stackedFooter : footerRow)(surface.elements, p, state.tick, now, surface.columns)
+  return footerRow(surface.elements, p, state.tick, p.now + (state.tick - state.base) * TICK, surface.columns)
 }
 
 export default Footer

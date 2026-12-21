@@ -3,11 +3,10 @@ import type { Elements, EngineInterface, RenderPropsOf, RenderSurface } from 'cl
 
 import type { Intent, Modal, Overview, Tab } from '../types'
 import { bursarOn } from './meters'
-import type { GuessMap } from './meters'
 import { scrollWindow } from './modal'
 import type { Frame } from './modal'
 import { mdRows } from './markdown'
-import type { Fit, MdRow, MdSpan } from './markdown'
+import type { MdRow } from './markdown'
 import { DEFAULTS } from './palette'
 import type { Palette } from './palette'
 
@@ -51,11 +50,6 @@ export const setZones = (tab: Tab, drawn: Zone[]) => {
   zones = [...zones.filter(z => z.tab !== tab), ...drawn]
 }
 export const modalOpen = () => zones.some(z => z.kind === 'modal')
-const paneTick = atom({ plugin: 'margin', key: 'paneTick' } as const, 0)
-// Redraws the pane alone; `$.ui.invalidate('ui.render')` redraws every chat row margin hooks too.
-export function redrawPane($: EngineInterface): Promise<unknown> {
-  return update($, paneTick, n => n + 1)
-}
 
 export const PAD = 1
 // HUD colors (claude/hud/hud-filter.pl) the theme has no key for; latest, a lighter
@@ -81,16 +75,12 @@ export let LIT: string
 // What sits behind an open modal, and the line next to a shown card: text, rules and borders in one dim colour,
 // darker than HUD.faint, so a faint row never goes darker than a plain one (divider.tsx draws its rule in it too).
 export let DIMMED: string
-// The faint rule between wrapped table rows.
-export let TABLE_LINE: string
 // A faded background: each colour at half, as an opacity over the black pane; one with no hex to scale, a dark grey.
 export let FADED: string
 // The first colour of a row flash; it fades to the row's diff colour, or drops at the end when that has no hex.
 export let FLASH: string
 // A pill's background by its colour's name.
 export const PILL_BG = {} as Palette['margin']['pill']
-// The Usage tab's colours; its muted comes from SCOPE, label and faint from HUD.
-export const USAGE = {} as { model: string; note: string; rampLow: string; rampHigh: string; rampHot: string; systemTools: string; skills: string }
 // Fills the holders above from a palette; DIM and chore follow its final colours.
 export function applyPalette(p: Palette): void {
   const { label, faint, idle, action, dirty, churn } = p.shared
@@ -104,11 +94,9 @@ export function applyPalette(p: Palette): void {
   CARD = p.margin.card
   LIT = p.shared.lit
   DIMMED = p.margin.hairline
-  TABLE_LINE = p.shared.tableLine
   FADED = p.margin.faded
   FLASH = p.shared.flash
   Object.assign(PILL_BG, p.margin.pill)
-  Object.assign(USAGE, { model: p.hud.model, note: p.hud.note, rampLow: p.hud.rampLow, rampHigh: p.hud.rampHigh, rampHot: p.hud.rampHot, systemTools: p.margin.usage.systemTools, skills: p.margin.usage.skills })
 }
 // The active custom theme's colours by key (claude/themes/<name>.json), read once a session, so a theme key fades by
 // its own hue. A built-in theme, or a key it leaves to its base, has none and fades to FADED.
@@ -129,7 +117,7 @@ export function mixHex(a: string, b: string, t: number): string {
 }
 export const fade = (_color?: unknown) => DIMMED
 // Tab icons, shown by a narrow tab bar; register.tsx swaps them for key letters in basic glyphs.
-export const ICON = { Overview: '\u{F0208}', History: '\u{F02DA}', Git: '\u{F02A2}', Notes: '\u{F039C}', Memory: '\u{F09D1}', Usage: '\u{F0128}', Settings: '\uEB51' }
+export const ICON = { Overview: '\u{F0208}', History: '\u{F02DA}', Git: '\u{F02A2}', Settings: '\uEB51' }
 // A pill's caps are Texts coloured as its background, so they halve with it.
 export const PILL_CAPS = new Set(['\ue0b6', '\ue0b4'])
 export const fadeBg = (color: unknown) => {
@@ -158,10 +146,8 @@ export const fadeTree = (node: unknown, keep: Set<string>, close: () => unknown,
   }
   if (el.type === 'Button') {
     const text = kids(el.children ?? el.props?.children ?? el.props?.label)
-    // A Text in its place, not its Texts loose: in a space-between row they would spread apart. A card Button's Box needs a Box,
-    // with the left column the engine keeps for a card's bar.
-    const card = [text].flat().some(c => (c as { type?: string })?.type === 'Box')
-    return h(invert ? 'Button' : card ? 'Box' : 'Text', invert ? { key: `open:${key}`, plain: true, onPress: close } : card ? { paddingLeft: 1 } : {}, ...[text].flat())
+    // A Text in its place, not its Texts loose: in a space-between row they would spread apart.
+    return h(invert ? 'Button' : 'Text', invert ? { key: `open:${key}`, plain: true, onPress: close } : {}, ...[text].flat())
   }
   // The engine colours a Code's tokens, so faded it is plain text.
   if (el.type === 'Code' && !invert) return h('Text', { color: DIMMED, wrap: 'truncate-end' }, String(el.props?.source ?? ''))
@@ -203,12 +189,6 @@ export async function readBursar($: EngineInterface): Promise<boolean> {
     .then(text => bursarOn(JSON.parse(text)))
     .catch(() => false)
 }
-export async function readEstimateMap($: EngineInterface): Promise<GuessMap | undefined> {
-  return configDir($)
-    .then(dir => $.fs.read(`${dir}/claudzilla-estimate-map.json`))
-    .then(text => JSON.parse(text).map as GuessMap)
-    .catch(() => undefined)
-}
 // Whether install.sh chose basic glyphs: read once a session.
 let basic: Promise<boolean> | undefined
 let basicNow = false
@@ -220,8 +200,6 @@ export function basicGlyphs($: EngineInterface): Promise<boolean> {
 }
 // A Nerd Font icon, or `plain` in basic glyphs. Call after awaiting basicGlyphs.
 export const nf = (code: number, plain: string) => (basicNow ? plain : String.fromCharCode(code))
-// basic glyphs as last read: false until basicGlyphs ran.
-export const isBasic = () => basicNow
 
 export type Els = Elements[RenderSurface]
 // `typed`: history's own text, set when a paste placeholder in it was swapped for the paste.
@@ -250,8 +228,6 @@ export type TabDraw = {
   scroll?: Record<string, unknown>
   // Behind an open modal: what keeps its colours, and the row that opened it.
   fade?: { keep: Set<string>; open?: string }
-  // The body rows holding a section rule, as drawn (Usage).
-  rules?: number[]
 }
 export type UseKind = 'files' | 'memory' | 'web' | 'skills' | 'other'
 export const USE_KINDS: UseKind[] = ['files', 'memory', 'web', 'skills', 'other']
@@ -313,158 +289,50 @@ export const cues = (el: Els, key: string, inner: number, w: Win, setTop: (to: n
 // A count in normal text: each standalone number in the claude colour; faint text stays faint. IDs (#n,
 // shas), times (11h), churn (+7) and numbers inside names are not counts: a number touching a letter, #, + or
 // − stays.
-export const counted = (el: Els, text: string, italic?: boolean) =>
-  text.split(/(?<![\w#+−.\/-])(\d+)(?![\w.\/-])/).map((part, i) => (part ? <el.Text color={i % 2 ? 'claude' : undefined} italic={italic}>{part}</el.Text> : null))
-// Table layout shared with folio's replies.
-export const TABLE_FIT: Fit = { gap: 3, gapMax: 6, bar: false }
-// Fence Copy buttons pressed in the last 2 s: key to the press that set it, so an older press's timer leaves a newer one lit.
-const codeCopied = new Map<string, number>()
-let codePresses = 0
-// Lights a fence's Copy as Copied for 2 s, then redraws; the tab does the copy and calls this once it worked.
-export async function flashCopied($: EngineInterface, key: string, redraw: () => unknown): Promise<void> {
-  const n = ++codePresses
-  codeCopied.set(key, n)
-  $.clock.after(2000, async () => {
-    if (codeCopied.get(key) !== n) return
-    codeCopied.delete(key)
-    await redraw()
-  })
-  await redraw()
-}
-export type CodeCopy = (key: string, text: string, surface: RenderSurface) => unknown
+export const counted = (el: Els, text: string) =>
+  text.split(/(?<![\w#+−.\/-])(\d+)(?![\w.\/-])/).map((part, i) => (part ? <el.Text color={i % 2 ? 'claude' : undefined}>{part}</el.Text> : null))
 // Markdown rows drawn: numbers in counted()'s colour, code spans in the colour the engine gives them, fence lines
-// through the engine's highlighter, a fence as a card framed like folio's code card. `copy` adds its Copy button.
-// `layer` keys Copy apart from the same body drawn in a stacked modal.
-export function mdView(el: Els, rows: MdRow[], copy?: CodeCopy, layer: 'm' | 's' = 'm', openFile?: (target: string) => unknown): JSX.Element[] {
-  const { Box, Button, Code, Link, Text } = el
-  const edge = 'promptBorder'
-  const key = (id?: number) => `${layer}:code:${id}`
-  type Line = Extract<MdRow, { spans: MdSpan[] }>
-  // A file link is a Button, which the engine refuses inside a Text: a row holding one is a Box of pieces.
-  const press = (r: Line) => !!openFile && r.spans.some(sp => sp.file)
-  const span = (r: Line, sp: MdSpan, k: number, i: number, apart: boolean) => {
-    const it = sp.italic || (!!r.quote && !r.level) || undefined
-    if (openFile && sp.file) {
-      return (
-        <Button key={`${layer}:link:${i}:${k}`} plain onPress={() => openFile(sp.file!)}>
-          <Text color="permission" bold={sp.bold} italic={it} strikethrough={sp.strike}>
-            {sp.text}
-          </Text>
-        </Button>
-      )
-    }
-    const link = sp.href ? (
-      <Link href={sp.href}>
-        <Text color={sp.code ? 'permission' : r.level && r.level < 3 ? HUD.label : undefined} bold={sp.bold} italic={it} strikethrough={sp.strike}>
-          {sp.text}
-        </Text>
-      </Link>
-    ) : null
-    // A Link is inline: in a Box row it sits in its own Text.
-    if (link) return apart ? <Text>{link}</Text> : link
-    return sp.code ? (
-      <Text color="permission" bold={sp.bold} italic={it} strikethrough={sp.strike}>
-        {sp.text}
-      </Text>
-    ) : r.level && r.level < 3 ? (
-      <Text color={HUD.label} bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>
-        {sp.text}
-      </Text>
-    ) : (
-      <Text bold={sp.bold} italic={it} strikethrough={sp.strike}>
-        {counted(el, sp.text, it)}
-      </Text>
-    )
-  }
-  return rows.map((r, i) =>
-    'code' in r && r.card ? (
-      <Box paddingLeft={1} hover={{ scope: key(r.id) }}>
-        {r.card === 'body' ? (
-          <Box>
-            <Text color={edge}>{'│ '}</Text>
-            <Box width={1} flexGrow={1} height={1} overflow="hidden">
-              <Code source={r.code || ' '} language={r.language} wrap="truncate-end" />
-            </Box>
-            <Text color={edge}>{' │'}</Text>
-          </Box>
-        ) : (
-          <Box>
-            <Text color={edge}>{r.card === 'top' ? (r.language ? '╭─ ' : '╭─') : '╰'}</Text>
-            {r.card === 'top' && r.language ? <Text color="subtle">{`${r.language} `}</Text> : null}
-            <Box width={1} flexGrow={1} height={1} overflow="hidden">
-              <Text color={edge}>{'─'.repeat(400)}</Text>
-            </Box>
-            {r.card === 'bottom' && copy ? (
-              <Box {...(codeCopied.has(key(r.id)) ? { display: 'flex' } : { display: 'none', hover: { display: 'flex', scope: key(r.id) } })}>
-                <Text>{' '}</Text>
-                <Button key={key(r.id)} plain onPress={p => copy(key(r.id), r.copy!, p.surface)}>
-                  <Text color={codeCopied.has(key(r.id)) ? 'success' : 'text'}>{codeCopied.has(key(r.id)) ? '✓ Copied' : '⧉ Copy'}</Text>
-                </Button>
-                <Text>{' '}</Text>
-              </Box>
-            ) : null}
-            <Text color={edge}>{r.card === 'top' ? '─╮' : '─╯'}</Text>
-          </Box>
-        )}
-      </Box>
-    ) : 'code' in r ? (
+// through the engine's highlighter.
+export function mdView(el: Els, rows: MdRow[]): JSX.Element[] {
+  const { Box, Code, Link, Text } = el
+  return rows.map(r =>
+    'code' in r ? (
       <Box paddingLeft={1}>
         <Code source={r.code || ' '} language={r.language} wrap="truncate-end" />
       </Box>
-    ) : r.line ? (
+    ) : (
       <Text>
-        {' '}
-        {r.quote ? <Text color={HUD.faint}>{'▎ '.repeat(r.quote)}</Text> : null}
-        {' '.repeat(r.indent)}
-        {r.line === 'head' ? (
-          <Text color="promptBorder">{r.spans[0]!.text}</Text>
-        ) : (
-          <Text color={TABLE_LINE}>{'─'.repeat(r.spans.reduce((n, sp) => n + sp.text.length, 0))}</Text>
+        {' '.repeat(1 + r.indent)}
+        {r.spans.map(sp =>
+          sp.href ? (
+            <Link href={sp.href}>
+              <Text>{sp.text}</Text>
+            </Link>
+          ) : sp.code ? (
+            <Text color="permission">{sp.text}</Text>
+          ) : (
+            <Text bold={sp.bold} italic={sp.italic} strikethrough={sp.strike}>
+              {counted(el, sp.text)}
+            </Text>
+          ),
         )}
       </Text>
-    ) : (
-      press(r) ? (
-        <Box>
-          <Text>
-            {' '}
-            {r.quote ? <Text color={HUD.faint}>{'▎ '.repeat(r.quote)}</Text> : null}
-            {' '.repeat(r.indent)}
-          </Text>
-          {r.spans.map((sp, k) => span(r, sp, k, i, true))}
-        </Box>
-      ) : (
-        <Text>
-          {' '}
-          {r.quote ? <Text color={HUD.faint}>{'▎ '.repeat(r.quote)}</Text> : null}
-          {' '.repeat(r.indent)}
-          {r.spans.map((sp, k) => span(r, sp, k, i, false))}
-        </Text>
-      )
     ),
   )
 }
-// A row, or what draws it once it is in the window.
-export type LazyRow = JSX.Element | (() => JSX.Element)
-// The last body laid out per layer: a wheel step must not parse a long one again.
-const laid: { [layer in 'm' | 's']?: { body: string; width: number; rows: MdRow[] } } = {}
 // A Markdown body 1 column in.
-export function mdBody(el: Els, body: string, width: number, copy?: CodeCopy, layer: 'm' | 's' = 'm'): LazyRow[] {
-  let l = laid[layer]
-  if (l?.body !== body || l.width !== width) l = laid[layer] = { body, width, rows: mdRows(body, width - 1, TABLE_FIT) }
-  return l.rows.map(r => () => mdView(el, [r], copy, layer)[0]!)
+export function mdBody(el: Els, body: string, width: number): JSX.Element[] {
+  return mdView(el, mdRows(body, width - 1))
 }
 // A tab with nothing to list: a framed note, centered in `rows`.
 export const emptyNote = (el: Els, rows: number, title: string, ...lines: JSX.Element[]): JSX.Element => {
   const { Box, Text } = el
   return (
-    // Centring rounds an odd spare row onto the top; centring in all but the last row moves it below, so the card never sits low.
-    <Box height={Math.max(0, rows)} flexDirection="column">
-      <Box height={Math.max(0, rows - 1)} justifyContent="center" alignItems="center">
-        <Box flexDirection="column" alignItems="center" borderStyle="round" borderColor="promptBorder" paddingX={2} paddingY={1}>
-          <Text bold color={HUD.label}>{title}</Text>
-          <Text> </Text>
-          {lines}
-        </Box>
+    <Box height={Math.max(0, rows)} justifyContent="center" alignItems="center">
+      <Box flexDirection="column" alignItems="center" borderStyle="round" borderColor="promptBorder" paddingX={2} paddingY={1}>
+        <Text bold color={HUD.label}>{title}</Text>
+        <Text> </Text>
+        {lines}
       </Box>
     </Box>
   )
@@ -559,13 +427,9 @@ export const card = (rc: RowCtx, scope: string, at: number, anchor: 'left' | 'ri
   const { Box } = rc.el
   const Client = 'Client' in rc.el ? rc.el.Client : undefined
   const key = scope.slice(5)
-  const hit = rows[0] && laidOut.get(rows[0])
-  const kept = hit && hit.cardWidth === rc.cardWidth && hit.columns === rc.columns && hit.rows.length === rows.length && hit.rows.every((r, i) => r === rows[i]) ? hit : undefined
   // As wide as its widest row, border and padding included, up to the 75% cap.
   // A file card may pass the cap to show its pills whole.
-  const one: LaidOut = kept ?? { rows, cardWidth: rc.cardWidth, columns: rc.columns, width: Math.min(key.startsWith('f:') ? rc.columns - 4 : rc.cardWidth, cardContent(rc, rows) + 4) }
-  if (!kept && rows[0]) laidOut.set(rows[0], one)
-  const width = one.width
+  const width = Math.min(key.startsWith('f:') ? rc.columns - 4 : rc.cardWidth, cardContent(rc, rows) + 4)
   const place = anchor === 'left' ? { left: 0 } : anchor === 'right' ? { right: 0 } : { left: Math.floor((rc.columns - width) / 2) - PAD }
   // Its border and rows, from at + 2.
   const top = rc.up(at, rows.length) ? at - rows.length - 3 : at + 2
@@ -574,14 +438,11 @@ export const card = (rc: RowCtx, scope: string, at: number, anchor: 'left' | 'ri
   if (!rc.dimmed && (!Client || key === rc.pointer.at || (key !== rc.pointer.left && !over)))
     rc.cards.push(
       <Box position="absolute" top={top} {...place} width={width} display="none" hover={{ scope, display: 'flex' }} flexDirection="column" borderStyle="round" borderColor="promptBorder" backgroundColor={CARD} paddingX={1}>
-        {(one.aligned ??= kvAligned(rc, rows))}
+        {kvAligned(rc, rows)}
       </Box>,
     )
   return null
 }
-// A card's width and aligned rows, kept by its first row while the caller passes the same rows again.
-type LaidOut = { rows: JSX.Element[]; cardWidth: number; columns: number; width: number; aligned?: JSX.Element[] }
-const laidOut = new WeakMap<JSX.Element, LaidOut>()
 // A card row: a faint label, its info, and a count or mark at the far right. Labels take the card's longest
 // and 2 more; under a title row they sit one column in. One row: the info is kept and the far-right text is cut.
 export const kv = (rc: RowCtx, label: string, info: JSX.Element | string, right?: JSX.Element): JSX.Element => {
@@ -646,7 +507,7 @@ const kvRow = (el: Els, label: string, info: JSX.Element | string, right?: JSX.E
 }
 // One modal layer: actions and ✕, a divider, pinned rows, the list's window with its cues.
 // A layer with no pinned rows merges its top cue into the divider. `centre`: the row to open on, when top < 0.
-export function drawLayer($: EngineInterface, lc: LayerCtx, layer: 'm' | 's', f: Frame, at: { top: number; left: number }, acts: JSX.Element[], pin: JSX.Element[], rows: LazyRow[], top: number, centre = 0): JSX.Element {
+export function drawLayer($: EngineInterface, lc: LayerCtx, layer: 'm' | 's', f: Frame, at: { top: number; left: number }, acts: JSX.Element[], pin: JSX.Element[], rows: JSX.Element[], top: number, centre = 0): JSX.Element {
   const { Box, Button, Text } = lc.el
   const inner = f.width - 4
   const room = f.height - 4 - pin.length
@@ -659,9 +520,9 @@ export function drawLayer($: EngineInterface, lc: LayerCtx, layer: 'm' | 's', f:
   const { up, down } = cues(lc.el, layer, inner, w, setTop)
   const close = () => lc.setModal(m => (layer === 's' && m ? { ...m, sub: undefined } : null))
   // Every row one row tall, as the window counts them: a row too wide is cut, never wrapped.
-  const one = (row: LazyRow) => (
+  const one = (row: JSX.Element) => (
     <Box flexDirection="column" height={1} overflow="hidden" flexShrink={0}>
-      {typeof row === 'function' ? row() : row}
+      {row}
     </Box>
   )
   return (
@@ -689,9 +550,8 @@ export function modalZone($: EngineInterface, tab: Tab, layers: { m?: Layer; s?:
   return {
     tab, kind: 'modal', from: frame.top, to: frame.top + frame.height, offset: 0, columns: [frame.left, frame.left + frame.width],
     wheel: by => {
-      // From the row stored, as steps may beat the redraw; below 0 it is not stored yet, and the layer opened centred.
-      const step = (top: number) => Math.max(0, Math.min((top < 0 ? topLayer.top : Math.min(top, topLayer.end)) + by, topLayer.end))
-      return update($, modal, m => (!m ? m : sub ? (m.sub ? { ...m, sub: { ...m.sub, top: step(m.sub.top) } } : m) : { ...m, top: step(m.top) }))
+      const top = Math.max(0, Math.min(topLayer.top + by, topLayer.end))
+      return update($, modal, m => (!m ? m : sub ? (m.sub ? { ...m, sub: { ...m.sub, top } } : m) : { ...m, top }))
     },
   }
 }

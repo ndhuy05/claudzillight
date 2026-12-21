@@ -1,21 +1,15 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, UiPane } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { CommitView, LogRow, Gh, Intent, Modal, PrView, Spawn, Step, Tab, Take } from '../types'
 import { parseCommitView, parsePrView, parsePrs, printable } from './git-data'
-import { EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, ICON, PAD, WHEEL_HOLD, applyPalette, basicGlyphs, isBasic, configDir, readBursar, readEstimateMap, clock, dim, drawnZones, fadeTree, fit, hoverOf, keepZones, modalOpen, readersOf, redrawPane, setZones } from './kit'
+import { EMPTY_INTENT, EMPTY_OVERVIEW, EMPTY_USED, HUD, ICON, PAD, WHEEL_HOLD, applyPalette, basicGlyphs, configDir, readBursar, clock, dim, drawnZones, fadeTree, fit, hoverOf, keepZones, modalOpen, readersOf, setZones } from './kit'
 import type { Prompt, Readers, TabCtx, TabDraw, UseEntry, UseKind, Used, Zone } from './kit'
 import { capped } from './modal'
-import { ESTIMATE_SCHEMA, keepEstimate, keepSpend, mapMinutes, mappedLine, readEstimate, readSpend } from './meters'
+import { ESTIMATE_SCHEMA, keepEstimate, keepSpend, readEstimate, readSpend } from './meters'
 import { readPalette } from './palette'
-import { normal } from './explorer-load'
-import { escapeSent, host, paneBase, resetSeeds } from './tab-file'
 import { autoFetch, draw as drawGit, resetGitReads } from './tab-git'
 import { draw as drawHistory } from './tab-history'
-import { beforeEdit, draw as drawNotes, focusNote, leaveNotesSearch, notesEditing, notesEscape, notesTick, notesWantsEscape, noteRing, rereadCards, saveNow, stepNote, unpinNoteMenu } from './tab-notes'
-import { draw as drawMemory, leaveMemory, leaveMemorySearch, memoryTick } from './tab-memory'
-import { draw as drawUsage, readUsage } from './tab-usage'
-import { ownTab, readFolders, want } from './own-tabs'
 import { draw as drawOverview, resetStepsHeld, same } from './tab-overview'
 import { draw as drawSettings, isPosted, load as loadSettings, markStale, onClear as clearSettings, onKey as keySettings, onPosted, onWheel } from './settings'
 import { tracer } from './trace'
@@ -33,21 +27,10 @@ const t = tracer('margin')
 let lastPane = ''
 
 const PANE = 'margin'
-// Every tab, in order.
-const TABS: Extract<Tab, keyof typeof ICON>[] = ['Overview', 'History', 'Git', 'Notes', 'Memory', 'Usage', 'Settings']
-// The tabs named in the bar. The rest show in panes of their own, so the engine draws their icons as tabs on the
-// close mark's row, the one shown lit.
-const BAR = TABS.slice(0, 4)
-const ICON_PANES = TABS.slice(4).map(one => ({ id: `${PANE}-${one.toLowerCase()}`, tab: one }))
-// Every pane a tab shows in: the margin, then the icon panes.
-const HOSTS = [PANE, ...ICON_PANES.map(({ id }) => id)]
-// The pane a tab shows in, as its open takes it. Read basicGlyphs first.
-const hostOf = (one: Tab) => {
-  const icon = ICON_PANES.find(pane => pane.tab === one)
-  return icon ? { id: icon.id, title: isBasic() ? KEYS[icon.tab] : ICON[icon.tab] } : { id: PANE, title: paneBase.title }
-}
-// The tabs with an alt key: each runs /margin-<tab>; Settings runs /claudzilla-settings.
-const KEYS: Record<(typeof TABS)[number], string> = { Overview: 'o', History: 'h', Git: 'g', Notes: 'n', Memory: 'm', Usage: 'u', Settings: 's' }
+// Tabs left to right in the bar across the pane's top.
+const TABS: Extract<Tab, keyof typeof ICON>[] = ['Overview', 'History', 'Git', 'Settings']
+// The tabs with an alt key: each runs /margin-<tab>, Settings runs /claudzilla-settings.
+const KEYS: Record<(typeof TABS)[number], string> = { Overview: 'o', History: 'h', Git: 'g', Settings: 's' }
 // The bar's rows: names, and the line under them, thick under the open tab.
 export const BAR_ROWS = 2
 const cells = (text: string) => Array.from(text).length
@@ -57,7 +40,7 @@ const cells = (text: string) => Array.from(text).length
 export const barLayout = (columns: number, open: Tab, basic: boolean) => {
   const icon = (one: (typeof TABS)[number]) => (basic ? KEYS[one] : ICON[one])
   const levels = [(one: (typeof TABS)[number]) => one, icon]
-  const build = (text: (one: (typeof TABS)[number]) => string) => BAR.map(one => ({ tab: one, text: text(one), w: cells(text(one)) }))
+  const build = (text: (one: (typeof TABS)[number]) => string) => TABS.map(one => ({ tab: one, text: text(one), w: cells(text(one)) }))
   const total = (tabs: { w: number }[]) => tabs.length * (Math.max(...tabs.map(t => t.w)) + 1)
   let tabs = build(levels.find(f => total(build(f)) <= columns) ?? levels[1]!)
   while (total(tabs) > columns && tabs.length > 1) {
@@ -65,15 +48,7 @@ export const barLayout = (columns: number, open: Tab, basic: boolean) => {
     tabs = tabs.filter((_, i) => i !== at)
   }
   const w = Math.max(Math.floor(columns / tabs.length), ...tabs.map(t => t.w))
-  // A tab with an odd spare takes one leftover cell, else gives one up when 3+ spare, so its text sits exactly centred;
-  // a lone spare with no leftover stays as the gap. Freed cells go back two at a time, so the bar still fills the width.
-  let rest = Math.max(0, columns - tabs.length * w)
-  const placed = tabs.map(t => {
-    const odd = (w - t.w) % 2 ? (rest > 0 ? (rest--, 1) : w - t.w > 1 ? (rest++, -1) : 0) : 0
-    return { ...t, w: w + odd, left: Math.floor((w + odd - t.w) / 2) }
-  })
-  for (const t of placed) if (rest >= 2 && t.w < w) ((t.w += 2), (t.left += 1), (rest -= 2))
-  return { tabs: placed, rest }
+  return { tabs: tabs.map(t => ({ ...t, w, left: Math.floor((w - t.w) / 2) })), rest: Math.max(0, columns - tabs.length * w) }
 }
 const MAX_PROMPTS = 100
 // Built-in tools that never change files: their calls leave the Git tab's reads standing.
@@ -230,7 +205,7 @@ const recordOne = (used: Used, call: { tool: string } & Record<string, unknown>,
 export const resetUsed = (used: Used): Used => ({ kinds: {}, last: used.kinds, stale: [...used.stale, ...used.seen], seen: [] })
 
 const tab = atom({ plugin: 'margin', key: 'tab' } as const, 'Overview' as Tab)
-// Bumped by redrawPane; every tab reads it.
+// Bumped by a chat move so the History pane redraws alone.
 const paneTick = atom({ plugin: 'margin', key: 'paneTick' } as const, 0)
 // Content hooks flag tabs here.
 const notices = atom({ plugin: 'margin', key: 'notices' } as const, [] as Tab[])
@@ -282,8 +257,6 @@ const spawns = atom({ plugin: 'margin', key: 'spawns' } as const, [] as Spawn[])
 const turns = atom({ plugin: 'margin', key: 'turns' } as const, 0)
 // When the typed prompt that began this turn was sent, in ms; a background agent's result does not reset it.
 const turnStart = atom({ plugin: 'margin', key: 'turnStart' } as const, 0)
-// Last turn's start and spend: a stop before Claude reports brings its meters back with its report.
-const lastTurn = atom({ plugin: 'margin', key: 'lastTurn' } as const, { start: 0, spend: { turn: -1, usd: null } as { turn: number; usd: number | null } })
 // The step whose agents all show, past the 3 each shows folded; -1 for none.
 const expanded = atom({ plugin: 'margin', key: 'expanded' } as const, -1)
 // The Git tab's open modal, or none; a top of -1 opens the branch modal on the current branch.
@@ -308,7 +281,6 @@ const INTENT_RULE = [
   'Then ping it as {"now": n}, n the 1-based step, as the first block of the message that starts a new step, and only then, as a ping splits the chat\'s tool rows;',
   'send wants, take and steps again only when your reading or steps change. Never call it alone just to mark the last step done:',
   'your answer closes it. Do not mention the tool in your reply. Write wants, take (label and why included) and steps in the language the user writes in; the English examples below only illustrate meaning.',
-  'A message the user sent while you were working changes your reading: send a full report at your next message, with wants covering both asks and finished steps kept as completed, or a fresh one when the message replaces the work.',
   "When a step spawns agents, list each Agent call's name in that step's agents when you passed one, else its description, exactly as passed, and keep listing them when you redraft. Pass a `name` parameter on each Agent call, unless agent teams are on: the tool accepts it though its schema does not list it. Make it a playful kebab-case character name, not a job label, and switch styles from one agent to the next. Never reuse one this session. When a hook gives start letters, begin each new name with the next one.",
   'take is your reaction to the ask, given before any work; never the answer. On a work ask: your stance on doing it as asked. On a question with no work: how sure you are and what you will check, or a premise you doubt; never your expected answer, even when context already holds it: name the source, not what it says.',
   'Bad: "fairly sure, wording invites a mini-answer". Good: "fairly sure, will read the take rule".',
@@ -335,17 +307,14 @@ const refreshSpawns = async ($: EngineInterface) => {
 const refreshSpend = async ($: EngineInterface) => {
   if (!(await read($, bursar))) return
   const turn = await read($, turns)
-  const from = await read($, turnStart)
   const run = await $.process.run(['node', `${await configDir($)}/hooks/cost-trace.mjs`, 'tokens', await $.session.id()]).catch(() => undefined)
-  // A stop restored last turn's start and spend while this ran: its write would clobber them.
-  if ((await read($, turnStart)) !== from) return
   const prev = await read($, spend)
   await update($, spend, () => ({ turn, usd: keepSpend(run ? readSpend(run.stdout) : undefined, prev, turn) }))
 }
 const INTENT_SPEC = {
   name: 'intent',
   // The rule rides here, not in prompt.compose: the sec-default guard skips a user mod's system prompt edits.
-  description: `Report how you read the user request and your take on it, for the side panel. Returns ok, or a \`bursar:\` line to act on. ${INTENT_RULE}`,
+  description: `Report how you read the user request and your take on it, for the side panel. Returns nothing useful. ${INTENT_RULE}`,
   isDeferred: false,
   inputSchema: {
     type: 'object',
@@ -899,7 +868,7 @@ const paneDraw = async ($: EngineInterface) => {
     moveUnplaced = true
     return
   }
-  await redrawPane($)
+  await update($, paneTick, n => n + 1)
   if (moveAt > settleAt) {
     const seq = ++settleSeq
     $.clock.after(Math.max(0, moveAt + SCROLL_SETTLE - (await $.clock.now())), () => seq === settleSeq && settle($))
@@ -990,34 +959,17 @@ const rerunFailed = async ($: EngineInterface, runs: string[]) => {
     rerunning = false
   }
 }
-// Unpins the Notes menu card for any press but its own; the field is not the card.
-const unpinNotes = ($: EngineInterface, element?: string) => {
-  if (!element?.startsWith('notes:menu') && !element?.startsWith('notes:name:') && notesEscape()) $.ui.invalidate('ui.render')
-}
-// When a tab was last picked, so an icon click does not undo a key pressed just before or during it.
-let pickedAt = -Infinity
-// `raise`: bring the tab's pane to the front; off when its pane is shown already, by a click on its engine tab.
-const pick = async ($: EngineInterface, next: Tab, raise = true) => {
-  pickedAt = await $.clock.now()
-  unpinNotes($)
-  if (next !== 'Memory' && (await read($, tab)) === 'Memory') leaveMemory()
+const pick = async ($: EngineInterface, next: Tab) => {
   if (next !== (await read($, tab)) && (await read($, modal))) await setModal($, () => null)
   // Picking Git reads the repo afresh: it may have changed outside this chat.
   if (next === 'Git') resetGitReads()
-  resetSeeds()
   const was = await read($, tab)
-  if (next === 'Notes' && was !== 'Notes') await rereadCards($).catch(() => undefined)
   await update($, tab, () => next)
-  const panes = await $.ui.panes().catch(() => [])
-  // An icon tab whose pane is not open draws in the margin.
-  Object.assign(host, panes.some(pane => pane.id === hostOf(next).id) ? hostOf(next) : hostOf(BAR[0]!))
   if (next === 'Settings') markStale()
-  if (next === 'Usage') void readUsage($)
-  // A click on an icon's engine tab leaves the keys where they are: a pane holding them can only be left by reopening
-  // every pane, which blinks.
-  if (raise) await raiseHost($, next, panes)
-  // Off Settings in the margin, a reopen without focus gives the keys back.
-  if (was === 'Settings' && next !== 'Settings' && host.id === PANE && panes.some(pane => pane.id === PANE && pane.isPlaced)) await $.ui.open(await paneArgs($)).catch(() => undefined)
+  // An open pane takes the keys on Settings and gives them back off it.
+  if ((next === 'Settings') !== (was === 'Settings') && (await isPlaced($))) {
+    await $.ui.open(await paneArgs($, next === 'Settings')).catch(() => undefined)
+  }
   if (next === 'Overview' && overviewStale && (await isPlaced($))) $.clock.after(0, () => readOverview($))
   // Each write draws the pane; a second draw could land before the first, and the terminal
   // then dropped the next click.
@@ -1027,76 +979,23 @@ const pick = async ($: EngineInterface, next: Tab, raise = true) => {
     void autoFetch($)
     void readGh($)
   }
-  // The ring leaves the tab it was on, which would draw lit beside the new one; a note being written takes the keys.
-  if (next === 'Notes' && notesEditing()) await focusNote($)
-  else await $.ui.focus({ requestId: host.id, key: next }).catch(() => undefined)
+  // The ring leaves the tab it was on, which would draw lit beside the new one.
+  await $.ui.focus({ requestId: PANE, key: next }).catch(() => undefined)
 }
 const tabCommand = (name: string) => (name === 'Settings' ? 'claudzilla-settings' : `margin-${name.toLowerCase()}`)
 // A pane waiting for room is not shown: the person's open places it.
 const isPlaced = async ($: EngineInterface) => (await $.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced)
 const closePane = ($: EngineInterface) => $.ui.close({ id: PANE })
-// Opened before a fresh margin, so the margin, opened last, is the pane shown. Read basicGlyphs first.
-const openIcons = async (open: (args: { id: string; title: string }) => Promise<unknown>) => {
-  for (const { id, tab: one } of ICON_PANES) await open({ id, title: isBasic() ? KEYS[one] : ICON[one] }).catch(() => undefined)
-}
-// True while front closes and reopens every pane: that close is no one closing the panel.
-let fronting = false
-// Brings the margin to the front: every pane closed and opened again in order, the margin last. Only a fresh open
-// raises a pane once another pane holds the keys, and the margin is last, so the order stays.
-const front = async ($: EngineInterface) => {
-  fronting = true
-  try {
-    await closePane($).catch(() => undefined)
-    for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
-    await openIcons(args => $.ui.open(args))
-    await $.ui.open(await paneArgs($)).catch(() => undefined)
-  } finally {
-    fronting = false
-  }
-}
-// Shows the pane a picked tab draws in. An icon pane comes to the front in place, with the keys: a raise asks for
-// focus, which the engine grants only while the prompt has the keys. Settings takes the keys in any case.
-const raiseHost = async ($: EngineInterface, next: Tab, panes: UiPane[]) => {
-  const to = hostOf(next)
-  // A margin waiting for room, or closed, shows nothing to raise.
-  if (!panes.some(one => one.id === PANE && one.isPlaced)) return
-  // An icon pane not open leaves its tab to the margin, which draws the open tab.
-  const pane = panes.find(one => one.id === to.id)
-  if (to.id !== PANE) {
-    if (pane && (!pane.isShown || next === 'Settings')) await $.ui.open({ ...paneBase, ...to, focus: true }).catch(() => undefined)
-    // Settings in the margin takes the keys there.
-    else if (!pane && next === 'Settings') await $.ui.open(await paneArgs($, true)).catch(() => undefined)
-  } else {
-    const shown = panes.find(one => one.id !== PANE && one.isShown && ICON_PANES.some(({ id }) => id === one.id))
-    // A raise in place, unless the icon pane holds the keys: only then every pane reopens, which blinks. Read before
-    // the raise: a read just after it may not show it yet.
-    if (shown?.isFocused) await front($)
-    else if (shown) await $.ui.open(await paneArgs($, true)).catch(() => undefined)
-  }
-}
-// A click on an icon pane's engine tab shows that pane: its tab becomes the open one. Run by a timer, as a pane
-// shown again is not always drawn again. A pick just made wins over a pane its raise has not shown yet.
-const syncShown = async ($: EngineInterface) => {
-  if (fronting || (await $.clock.now()) - pickedAt < 1000) return
-  const panes = await $.ui.panes().catch(() => [])
-  const shown = ICON_PANES.find(({ id }) => panes.find(pane => pane.id === id)?.isShown)
-  if (shown && (await read($, tab)) !== shown.tab) await pick($, shown.tab, false)
-}
 // The pane's open arguments. While a Git modal is open the pane takes Escape as a close, which ui.close turns
 // into closing the modal: the engine reports Escape and the pane's close mark alike.
-// A pinned Notes menu card takes Escape too, to unpin.
-const wantsEscape = async ($: EngineInterface) => !!(await read($, modal)) || (notesWantsEscape() && (await read($, tab)) === 'Notes')
-let fieldDrawn = ''
 // `focus`: picking the Settings tab hands the pane the keys; a reopen leaves them where they were, as on any tab.
-const paneArgs = async ($: EngineInterface, focus = false) => {
-  escapeSent.value = await wantsEscape($)
-  return { ...paneBase, ...(focus && { focus: true as const }), ...(escapeSent.value && { closeOnEscape: true as const }) }
-}
-// Reopens an open pane when a pin opening or closing changed whether it takes Escape.
-const syncEscape = async ($: EngineInterface) => {
-  if ((await wantsEscape($)) === escapeSent.value || !(await $.ui.panes().catch(() => [])).some(pane => pane.id === PANE)) return
-  await $.ui.open(await paneArgs($)).catch(() => undefined)
-}
+const paneArgs = async ($: EngineInterface, focus = false) => ({
+  id: PANE,
+  title: 'Margin',
+  columns: 40,
+  ...(focus && { focus: true as const }),
+  ...(!!(await read($, modal)) && { closeOnEscape: true as const }),
+})
 // Every open and close of a Git modal goes here, so Escape follows it; an open pane gets the new arguments.
 const setModal = async ($: EngineInterface, change: (m: Modal | null) => Modal | null) => {
   const was = !!(await read($, modal))
@@ -1106,18 +1005,12 @@ const setModal = async ($: EngineInterface, change: (m: Modal | null) => Modal |
 }
 const openPane = async ($: EngineInterface, focus = false) => {
   await $.store.set('open', true).catch(() => undefined)
-  // The closed pane's card list is old: notes change while no tool call re-reads it.
-  if ((await read($, tab)) === 'Notes') await rereadCards($).catch(() => undefined)
-  await basicGlyphs($)
-  await openIcons(args => $.ui.open(args))
   const opened = await $.ui.open(await paneArgs($, focus))
   // No output text: a key toggles often, and a chat row per toggle is noise.
   if (!opened.isPlaced) $.ui.toast('Margin waits: terminal too narrow.')
   // Reopened on Overview: read what the closed pane missed.
   else {
     if (overviewStale) $.clock.after(0, () => readOverview($))
-    // Reopened on Usage: the closed pane read nothing.
-    if ((await read($, tab)) === 'Usage') void readUsage($)
   }
 }
 // Rows the panel shows dim until they draw, as only a drawn row can be jumped to: drawing one
@@ -1141,8 +1034,7 @@ export const keepNewest = <K, V>(map: Map<K, V>, key: K, value: V, max: number) 
   if (map.size > max) map.delete(map.keys().next().value!)
 }
 // A clicked prompt, by its time, stays lit through its own jump: until a row moves after `after`.
-type Pin = { timestamp: number; after: number; limit: number }
-let pin: Pin | undefined
+let pin: { timestamp: number; after: number } | undefined
 const SETTLE = 300
 let settleAt = -Infinity
 let lastTab: Tab | undefined
@@ -1167,13 +1059,10 @@ const settle = async ($: EngineInterface) => {
   await paneSoon($)
 }
 const pinPrompt = (timestamp: number, now: number) => {
-  pin = { timestamp, after: now + SETTLE, limit: now + 2 * SETTLE }
+  pin = { timestamp, after: now + SETTLE }
 }
 // A pin outlasts the moves its own jump makes, reported up to `after`.
 export const pinHolds = (pinned: { after: number } | undefined, at: number) => !!pinned && at <= pinned.after
-// Each held move pushes `after` on, as a jump's rows can keep reporting past its first SETTLE ms;
-// never past `limit`, so the reader's own wheel right after the jump cannot keep the pin.
-export const keepPin = (pinned: Pin | undefined, at: number) => (pinned && pinHolds(pinned, at) ? { ...pinned, after: Math.min(at + SETTLE, pinned.limit) } : undefined)
 
 // Only a move redraws, or the redraw it causes would report again forever. A row growing, as a
 // reply streams in, has not moved.
@@ -1192,7 +1081,7 @@ const see = async ($: EngineInterface, requestId: string, onScreen: Seen, key = 
   const moved = shown.get(requestId)?.where !== where
   const at = await $.clock.now()
   keepNewest(shown, requestId, { where, key, at }, SHOWN_MAX)
-  if (moved) pin = keepPin(pin, at)
+  if (moved && !pinHolds(pin, at)) pin = undefined
   if (moved) {
     moveAt = at
     settleSeq++
@@ -1229,59 +1118,23 @@ const looked = new Map<string, number>()
 const rowTimes = async ($: EngineInterface, keys: string[]) => {
   const now = await $.clock.now()
   const missing = keys.filter(key => !stamps.has(key) && /^[\w-]+$/.test(key) && now - (looked.get(key) ?? -Infinity) >= READ_TTL)
+  for (const key of missing) keepNewest(looked, key, now, SHOWN_MAX)
   if (missing.length) {
     try {
       // -a: as in pastPrompts.
       const { stdout } = await $.process.run(['grep', '-a', '-o', '-E', '--', stampPattern(missing), await chatPath($)])
-      // Marked only once the grep returns: a newer pane draw aborts an older one's, and the next draw retries.
-      for (const key of missing) keepNewest(looked, key, now, SHOWN_MAX)
       for (const [key, at] of readStamps(stdout)) stamps.set(key, at)
     } catch {
-      // no file yet, or aborted by a newer draw
+      // no file yet
     }
   }
   return new Map(keys.flatMap(key => (stamps.has(key) ? [[key, stamps.get(key)!] as const] : [])))
 }
 
+
 export const register: Register = (on, options) => {
   // Off: Claude is never asked, so its prompt and tools stay as without the panel.
   const isIntentOn = options.intent !== false
-
-  on('engine.create', async (_$, e, next) => {
-    const built = await next(e)
-    // Calls on `built` only: it is refused as an argument. Not through /margin: its hook skips a run the plugin's own code raises
-    // ("command.run skipped: re-entry"). The open overlaps /margin's on purpose.
-    // Only a note or a memory has a view here; any other file is told so.
-    const show = async ({ path: given, line, diff }: { path: string; line?: number; diff?: string }) => {
-      const path = normal(given)
-      const own = diff === undefined ? ownTab(path, line) : undefined
-      if (!own) return void built.ui.toast('Margin shows only notes and memories: ctrl+click opens a file.')
-      want(own, path)
-      const placed = (await built.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced)
-      // As setModal: the open pane drops closeOnEscape.
-      if ((await built.state.get({ plugin: 'margin', key: 'modal' } as const)).value) {
-        await built.state.set({ plugin: 'margin', key: 'modal' } as const, null)
-        if (placed) await built.ui.open(paneBase).catch(() => undefined)
-      }
-      // One write when its own tab opens: a second would start a draw that cancels the first one's reads. As redrawPane when the tab already shows.
-      if ((await built.state.get({ plugin: 'margin', key: 'tab' } as const)).value !== own) {
-        // As pick; never while its own tab shows, where it would replace keys still on their way to a note's field.
-        resetSeeds()
-        await built.state.set({ plugin: 'margin', key: 'tab' } as const, own)
-      } else await built.state.set({ plugin: 'margin', key: 'paneTick' } as const, ((await built.state.get({ plugin: 'margin', key: 'paneTick' } as const)).value ?? 0) + 1)
-      Object.assign(host, hostOf(own))
-      if (!placed) {
-        await built.store.set('open', true).catch(() => undefined)
-        await openIcons(args => built.ui.open(args))
-        const opened = await built.ui.open(paneBase)
-        if (!opened.isPlaced) built.ui.toast('Margin waits: terminal too narrow.')
-      }
-      // A memory shows in the Memory icon's pane, brought to the front.
-      if (host.id !== PANE) await built.ui.open({ ...paneBase, ...host, focus: true }).catch(() => undefined)
-    }
-
-    return { ...built, margin: { show } }
-  })
 
   on('session.start', async ($, e, next) => {
     const { palette, ignored } = await readPalette($)
@@ -1293,8 +1146,6 @@ export const register: Register = (on, options) => {
     await t.start(traceIo($))
     const bursarNow = await readBursar($)
     await update($, bursar, () => bursarNow)
-    // Until it is read, or when it cannot be, a note or memory link opens nothing.
-    void readFolders($).catch(() => undefined)
     $.clock.every(30_000, () => {
       void (async () => {
         const now = await read($, intent)
@@ -1314,26 +1165,13 @@ export const register: Register = (on, options) => {
         if ((await read($, tab)) === 'Git' && (await isPlaced($))) await Promise.all([readGh($), autoFetch($)])
       })()
     })
-    // An icon pane shown by a click on its engine tab makes its tab the open one.
-    $.clock.every(200, () => void syncShown($))
-    $.clock.every(5_000, () => {
-      void (async () => {
-        if ((await read($, tab)) === 'Notes' && (await isPlaced($))) for (const line of await notesTick($)) t.event(line)
-        if ((await read($, tab)) === 'Memory' && (await isPlaced($))) await memoryTick($)
-      })()
-    })
     for (const name of Object.keys(KEYS)) await $.command.register({ name: tabCommand(name), description: `Margin: ${name} tab`, immediate: true })
     // Keys come back in the order first set: the oldest sessions' notes go.
     const notes = (await $.store.keys().catch(() => [])).filter(key => key.startsWith('midTurn:'))
     await Promise.all(notes.slice(0, -MID_TURN_SESSIONS).map(key => $.store.delete(key).catch(() => undefined)))
     if (isIntentOn) await $.tool.register(INTENT_SPEC).catch(() => undefined)
     // Opens as the last session left it; never asked yet, open. Below 144 columns (110 once asked) it waits for room.
-    // Read here as well, so the icon titles show() opens later know the glyphs.
-    await basicGlyphs($)
-    if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) {
-      await openIcons(args => $.ui.open(args))
-      await $.ui.open(await paneArgs($)).catch(() => undefined)
-    }
+    if (e.isInteractive && (await $.store.get('open').catch(() => undefined)) !== false) await $.ui.open(await paneArgs($)).catch(() => undefined)
     // A reload or resume with the tab open: read now, not at the next prompt. After the open: before it, no pane to read for.
     $.clock.after(0, () => readOverview($))
 
@@ -1342,33 +1180,15 @@ export const register: Register = (on, options) => {
 
   // An unload (reload, crash) is no one closing it.
   on('ui.close', { id: PANE }, async ($, e, next) => {
-    if (fronting) return next(e)
     // Escape, or the close mark, while a Git modal is open: its top layer closes and the pane stays.
     if (e.origin.kind === 'person' && (await read($, modal))) {
       await setModal($, m => (m?.sub ? { ...m, sub: undefined } : null))
       // Answered without next: the pane stays open.
       return { deny: 'closed the Git modal' } as never
     }
-    // Escape with the Notes menu pinned unpins it; the pane stays.
-    if (e.origin.kind === 'person' && (await read($, tab)) === 'Notes' && notesEscape()) {
-      $.ui.invalidate('ui.render')
-      return { deny: 'closed a Notes layer' } as never
-    }
-    resetSeeds()
     if (e.origin.kind !== 'unload') await $.store.set('open', false).catch(() => undefined)
-    const closed = await next(e)
-    // Left open, an icon pane would be shown next, and its click would reopen the margin.
-    if (e.origin.kind !== 'unload') for (const { id } of ICON_PANES) await $.ui.close({ id }).catch(() => undefined)
 
-    return closed
-  })
-
-  // The close mark over an icon pane closes the whole panel, as over the margin.
-  on('ui.close', { id: ICON_PANES.map(({ id }) => id) }, async ($, e, next) => {
-    const closed = await next(e)
-    if (!fronting && e.origin.kind === 'person') await closePane($).catch(() => undefined)
-
-    return closed
+    return next(e)
   })
 
   on('command.run', { command: 'margin' }, async $ => {
@@ -1408,12 +1228,19 @@ export const register: Register = (on, options) => {
     await update($, stepsFollow, () => true)
     resetStepsHeld()
     await update($, submitted, n => n + 1)
+    // A skill's turn counts from its own submit too; TOPICS reads it only when it carries args.
+    if (!e.turnId && e.origin.kind !== 'task-notification' && !e.isMeta) {
+      const started = await $.clock.now()
+      await update($, turnStart, () => started)
+      // Read per turn, not only at session.start: after /clear the start-time value is gone.
+      const bursarNow = await readBursar($)
+      await update($, bursar, () => bursarNow)
+    }
     // A background task's result carries the last request on: Claude pings its report, not a new one, so it reopens.
     if (e.origin.kind === 'task-notification') {
       await refreshSpawns($)
       await update($, intent, now => (now.wants ? { ...now, ended: false, agents: undefined } : { ...now, agents: undefined }))
     } else if (!e.command && !e.isMeta) {
-      // Commands stay out: most bring no report (/compact, /resume), so a waiting report would hold the meter skeleton for good.
       // One typed over a running turn joins it.
       if (!e.turnId) {
         await update($, turns, n => n + 1)
@@ -1424,25 +1251,13 @@ export const register: Register = (on, options) => {
       // show until Claude reports; with intent off no report comes, so it just goes.
       await update($, intent, now =>
         !isIntentOn ? (isAnswered(now) ? EMPTY_INTENT : now)
-        : isAnswered(now) ? { ...now, ended: false, waiting: true } : !now.wants ? { ...EMPTY_INTENT, waiting: true } : { ...now, agents: undefined, estimate: e.turnId ? now.estimate : undefined, midTurn: e.turnId ? true : undefined },
+        : isAnswered(now) ? { ...now, ended: false, waiting: true } : !now.wants ? { ...EMPTY_INTENT, waiting: true } : { ...now, agents: undefined, estimate: e.turnId ? now.estimate : undefined },
       )
     } else if (e.origin.kind === 'peer') {
       // Another session's message comes in as meta, but it is this session's task.
       $.clock.after(0, () => readOverview($, 10, true))
     } else if (e.command?.args?.trim() && !e.isMeta && !LEAVES.test(e.text)) {
       $.clock.after(0, () => readOverview($, 10))
-    }
-    // A skill's turn counts from its own submit too; TOPICS reads it only when it carries args.
-    // After the report turns waiting, so no draw between the writes finds last turn's report ending before this start and drops the meters.
-    if (!e.turnId && e.origin.kind !== 'task-notification' && !e.isMeta) {
-      const started = await $.clock.now()
-      const start = await read($, turnStart)
-      const spent = await read($, spend)
-      await update($, lastTurn, () => ({ start, spend: spent }))
-      await update($, turnStart, () => started)
-      // Read per turn, not only at session.start: after /clear the start-time value is gone.
-      const bursarNow = await readBursar($)
-      await update($, bursar, () => bursarNow)
     }
 
     return result
@@ -1455,9 +1270,6 @@ export const register: Register = (on, options) => {
     await refreshSpawns($)
     const close = e.reason === 'answer'
     if (e.agentId === undefined) {
-      // Over, the turn no longer owes a report on a message typed into it.
-      await update($, intent, now => (now.midTurn ? { ...now, midTurn: undefined } : now))
-      if ((await read($, tab)) === 'Usage' && (await isPlaced($))) void readUsage($)
       // A turn that ends while a background agent runs is not answered yet, even one started before the prompt:
       // a follow-up prompt often carries the same plan on. The agent's result reopens it.
       const agents = close ? (await runningAgents($)).length : 0
@@ -1468,17 +1280,11 @@ export const register: Register = (on, options) => {
       }
       const at = await $.clock.now()
       // No report this turn: done if answered; stopped brings last turn's report and USED back, or shows nothing.
-      const before = await read($, intent)
-      const stopped = !!before.waiting && !close && !!before.wants
-      // Before the report comes back, so no draw between the writes finds it ending before this turn's start and drops the meters.
-      if (stopped) {
-        const last = await read($, lastTurn)
-        await update($, turnStart, () => last.start)
-        await update($, spend, () => last.spend)
-      }
+      let stopped = false
       let estimated = false
       await update($, intent, now => {
         estimated = !!readEstimate(now.estimate)
+        stopped = !!now.waiting && !close && !!now.wants
         return now.waiting
           ? close
             ? { ...EMPTY_INTENT, ended: true, at }
@@ -1489,8 +1295,7 @@ export const register: Register = (on, options) => {
             ? { ...now, ended: true, at, steps: close ? now.steps.map(step => ({ ...step, status: 'completed' as const })) : now.steps }
             : now
       })
-      // A stop keeps last turn's spend, so its cost-trace run would be thrown away.
-      if (estimated && !stopped) await refreshSpend($)
+      if (estimated) await refreshSpend($)
       if (stopped) await update($, used, now => (Object.keys(now.kinds).length || !now.last ? now : { ...now, kinds: now.last }))
     }
 
@@ -1503,7 +1308,6 @@ export const register: Register = (on, options) => {
       const report = e as unknown as Partial<Pick<Intent, 'wants' | 'steps'>> & { take?: { stance?: unknown; label?: unknown; why?: unknown } } & { agentId?: string; now?: unknown; estimate?: unknown }
       if (report.agentId !== undefined) return { result: 'ok' }
       const before = doingOf(await read($, intent))
-      let line = 'ok'
       // A ping moves this turn's marks: done before it, in progress at it. One after an answer, every step
       // done or waiting on a new prompt, is dropped; one after an interrupt picks the report back up, as Claude carries on with pings alone.
       if (report.wants === undefined && typeof report.now === 'number') {
@@ -1515,11 +1319,6 @@ export const register: Register = (on, options) => {
       } else {
         const at = await $.clock.now()
         const turn = await read($, turns)
-        const prior = await read($, intent)
-        const raw = readEstimate(report.estimate)
-        const first = raw && !(prior.turn === turn && readEstimate(prior.estimate)) && (await read($, bursar))
-        const entry = first ? mapMinutes(raw, await readEstimateMap($)) : undefined
-        if (entry) line = mappedLine(entry)
         // A report missing ASK or TAKE, or with a bad take, keeps the last ones, or the tab goes blank.
         await update($, intent, now => ({
           wants: flat(String(report.wants ?? now.wants)),
@@ -1530,7 +1329,7 @@ export const register: Register = (on, options) => {
           at,
           ended: false,
           turn,
-          estimate: entry && raw ? { usd: raw.usd, min: entry.min } : keepEstimate(report.estimate, now.estimate, now.turn === turn),
+          estimate: keepEstimate(report.estimate, now.estimate, now.turn === turn),
         }))
         await update($, expanded, () => -1)
         if (readEstimate(report.estimate)) void refreshSpend($)
@@ -1538,7 +1337,7 @@ export const register: Register = (on, options) => {
       const after = doingOf(await read($, intent))
       if (after >= 0 && after !== before) await refollow($)
 
-      return { result: line }
+      return { result: 'ok' }
     })
 
     // Main-loop agents only: a subagent's or a teammate would read as Claude's own step work. A workflow's
@@ -1577,20 +1376,9 @@ export const register: Register = (on, options) => {
     })
   }
 
-  on('ui.focus', { requestId: HOSTS }, async ($, e, next) => {
-    const field = stepNote(e.element)
-    if (field === null) return {}
-    if (field) e = { ...e, element: field }
-    if (noteRing(e.element)) void redrawPane($)
-    if (e.element?.startsWith('notes:field:') && unpinNoteMenu()) $.ui.invalidate('ui.render')
-    if (leaveNotesSearch(e.element) || leaveMemorySearch(e.element)) void redrawPane($)
-    return next(e)
-  })
-
   // Tabs switch here, not in their onPress: mid-turn, a click landing as a redraw swaps the tree
   // reached this hook but lost its onPress.
-  on('ui.press', { requestId: HOSTS }, async ($, e, next) => {
-    unpinNotes($, e.element)
+  on('ui.press', { requestId: PANE }, async ($, e, next) => {
     // An open modal takes every press: its own act; any other closes the top layer and does nothing else.
     // A tab press closes it whole and switches.
     // The open row's own Button (`open:`) closes the whole modal through its onPress.
@@ -1606,7 +1394,6 @@ export const register: Register = (on, options) => {
     }
     const picked = TABS.find(one => e.element === one)
     if (!picked) return next(e)
-    if (picked !== 'Notes' && (await read($, tab)) === 'Notes') await saveNow($)
     await pick($, picked)
 
     return { element: e.element }
@@ -1614,17 +1401,15 @@ export const register: Register = (on, options) => {
 
   // A docked Client gets no ring (`autoFocus` is for a full pane): the pane's ring walks the tab Buttons, and an arrow
   // would move it. The keys the Settings list takes are queued for its next draw instead.
-  on('ui.key', { component: 'Pane', requestId: HOSTS }, async ($, e, next) => {
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     if ((await read($, tab)) === 'Settings' && keySettings($, e)) return {}
     return next(e)
   })
 
   // A divider, dragged or clicked: the render clamps a divider to keep 1 row on either side.
   on('ui.message', async ($, e, next) => {
-    // A press in a Client is a press in the pane: it unpins the Notes menu, the act still runs.
-    if (HOSTS.includes(e.requestId) && typeof e.element === 'string' && e.element.startsWith('row:') && (e.data as { press?: boolean } | undefined)?.press) unpinNotes($)
     // A row Client: the pointer entered or left it, or it was pressed.
-    if (HOSTS.includes(e.requestId) && typeof e.element === 'string' && e.element.startsWith('row:')) {
+    if (e.requestId === PANE && typeof e.element === 'string' && e.element.startsWith('row:')) {
       const row = e.element.slice(4)
       const data = e.data as { hover?: boolean; press?: boolean } | undefined
       // A row under the left row's card is entered as the pointer lands on that card: its card stays undrawn.
@@ -1653,9 +1438,9 @@ export const register: Register = (on, options) => {
       }
       return {}
     }
-    if (HOSTS.includes(e.requestId) && isPosted(e.data)) return onPosted($, e.data, () => closePane($))
+    if (e.requestId === PANE && isPosted(e.data)) return onPosted($, e.data, () => closePane($))
     const rows = (e.data as { split?: unknown } | undefined)?.split
-    if (!HOSTS.includes(e.requestId) || e.element !== 'divider' || typeof rows !== 'number') return next(e)
+    if (e.requestId !== PANE || e.element !== 'divider' || typeof rows !== 'number') return next(e)
     await update($, split, () => Math.max(0, rows))
 
     return {}
@@ -1663,7 +1448,7 @@ export const register: Register = (on, options) => {
 
   // Wheel zone order: an open modal takes every notch; then a held or hovered divider; then the zone under the pointer;
   // then the tab's fallback; else next(e).
-  on('ui.scroll', { requestId: HOSTS }, async ($, e, next) => {
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
     // A Client gets no wheel: the Settings hook sums the ticks and sends them on the next draw, the pointer in the Client's cells.
     if ((await read($, tab)) === 'Settings') {
       onWheel($, e.by, e.pointer && { column: e.pointer.column - PAD, row: e.pointer.row - BAR_ROWS })
@@ -1705,7 +1490,6 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     t.event('margin.end', { reason: e.reason })
     await t.flush(traceIo($))
-    await saveNow($).catch(() => undefined)
     if (e.reason === 'clear') {
       await clearSettings($)
       // A read still running answers for the old chat.
@@ -1738,12 +1522,7 @@ export const register: Register = (on, options) => {
 
   // A tool call may change the repo; the built-in read-only ones never do, and each reread is 5 git runs.
   on('tool.call', async ($, e, next) => {
-    await beforeEdit($, e as { tool: string } & Record<string, unknown>).catch(() => undefined)
     const result = await next(e)
-    if (['Bash', 'Edit', 'Write'].includes(e.tool)) {
-      const shown = (await read($, tab)) === 'Notes' && (await isPlaced($))
-      for (const line of await notesTick($, shown).catch(() => [])) t.event(line)
-    }
     if (!READ_ONLY.has(e.tool)) await update($, toolCalls, n => n + 1)
 
     return result
@@ -1809,15 +1588,12 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('ui.render', { component: 'Pane', requestId: HOSTS }, async ($, e, next) => ordered(async () => {
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => ordered(async () => {
     const draw = t.span('pane.draw')
     const elements = $.ui.resolve(e)
     const { Box, Button, Text } = elements
-    // An icon pane draws its own tab; the margin the open one. A tab saved before it was hidden falls back to the first shown.
-    const own = ICON_PANES.find(pane => pane.id === e.requestId)
-    // An icon pane drawn may be one a click just showed: its tab becomes the open one now, not at the next tick.
-    if (own) $.clock.after(0, () => syncShown($))
-    const saved = own?.tab ?? (await read($, tab))
+    // A tab saved before it was hidden falls back to the first shown.
+    const saved = await read($, tab)
     const current = TABS.find(one => one === saved) ?? TABS[0]!
     // History drawn after another tab, or after a move the pane missed: its rows may be stale.
     if (current === 'History' && (lastTab !== 'History' || moveUnplaced)) $.clock.after(0, () => settle($))
@@ -1862,16 +1638,9 @@ export const register: Register = (on, options) => {
     keepZones(current)
     const inner = Math.max(0, e.props.scroll.bodyRows - BAR_ROWS)
     const ctx: TabCtx = { props: { ...e.props, bodyColumns: e.props.bodyColumns, scroll: { ...e.props.scroll, bodyRows: inner } }, signal: next.signal, el: elements, pick: tab => pick($, tab), setModal: change => setModal($, change) }
-    // A pin change asks for Escape or gives it back.
-    const pinned = notesWantsEscape() && current === 'Notes' ? 'pinned' : ''
-    if (pinned !== fieldDrawn) {
-      fieldDrawn = pinned
-      $.clock.after(0, () => syncEscape($))
-    }
-    // Read on every tab: redrawPane redraws the pane through it.
-    await read($, paneTick)
     let out: TabDraw
     if (current === 'History') {
+      await read($, paneTick)
       out = await drawHistory($, {
         ...ctx,
         reads: async () => {
@@ -1898,12 +1667,6 @@ export const register: Register = (on, options) => {
     } else if (current === 'Settings') {
       const Client = 'Client' in elements ? elements.Client : undefined
       out = { body: Client ? await drawSettings($, Client, ctx.props.bodyColumns - 2 * PAD, inner) : <Text>no Client on this surface</Text>, zones: [], trace: {} }
-    } else if (current === 'Notes') {
-      out = await drawNotes($, ctx)
-    } else if (current === 'Memory') {
-      out = await drawMemory($, ctx)
-    } else if (current === 'Usage') {
-      out = await drawUsage($, ctx)
     } else {
       viewing = e.props.view?.agentId
       out = await drawOverview($, { ...ctx, viewing: () => viewing })

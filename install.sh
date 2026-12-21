@@ -71,7 +71,7 @@ done
 if [ -f "$DEST/keybindings.json" ] && [ ! -L "$DEST/keybindings.json" ]; then
   node -e '
 const fs=require("fs"),f=process.argv[1],j=JSON.parse(fs.readFileSync(f,"utf8"));
-const keys={"alt+o":"command:margin-overview","alt+h":"command:margin-history","alt+g":"command:margin-git","alt+n":"command:margin-notes","alt+m":"command:margin-memory","alt+s":"command:claudzilla-settings"};
+const keys={"alt+o":"command:margin-overview","alt+h":"command:margin-history","alt+g":"command:margin-git","alt+s":"command:claudzilla-settings"};
 for(const b of j.bindings)if(b.context==="Chat")for(const k in keys)if(b.bindings[k]===keys[k])delete b.bindings[k];
 let g=j.bindings.find(b=>b.context==="Global");
 if(!g){g={context:"Global",bindings:{}};j.bindings.push(g)}

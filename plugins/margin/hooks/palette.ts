@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 // Fixed accent colours; claudzilla.json's palette key overrides them. Copied byte for byte into margin, folio,
 // primer (each plugin is cached on its own).
 export const DEFAULTS = {
-  shared: { label: '#9d7cd8', faint: '#808080', idle: '#808080', action: '#7fd88f', dirty: '#f5a742', churn: '#7fd88f', muted: '#808286', lit: '#0f1c28', prompt: '#e0a878', flash: '#2f6b45', tableLine: '#263240' },
+  shared: { label: '#9d7cd8', faint: '#808080', idle: '#808080', action: '#7fd88f', dirty: '#f5a742', churn: '#7fd88f', muted: '#808286', lit: '#0f1c28', prompt: '#e0a878', flash: '#2f6b45' },
   hud: {
     rampLow: '#0e2042', rampHigh: '#a8d6ff', rampHot: '#ffaa5a', track: '#1e2a3a', note: '#404750', cwdLow: '#4a6b8a', cwdHigh: '#93b4e0',
     profile: '#5f9ea8', version: '#9d6554', divider: '#263240', sweep: '#ffecc8', model: '#7fb6d9', skill: '#93b4e0', thinking: '#a98fd9',
@@ -14,7 +14,6 @@ export const DEFAULTS = {
     pill: { green: '#1d3a2a', gray: '#2a2e33', purple: '#2e2640', red: '#3a2030', yellow: '#3a3220', blue: '#1c2f44', cyan: '#173538' },
     types: { feat: '#98c379', fix: '#e06c75', refactor: '#61afef', perf: '#d19a66', docs: '#e5c07b', test: '#56b6c2' },
     status: { M: '#e5c07b', A: '#98c379', D: '#e06c75', U: '#e06c75', R: '#61afef', C: '#61afef', '?': '#56b6c2' },
-    usage: { systemTools: '#c9a27e', skills: '#d9a441' },
   },
 }
 export type Palette = typeof DEFAULTS
