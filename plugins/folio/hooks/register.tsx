@@ -975,9 +975,9 @@ export const register: Register = on => {
       {tail && '  '}{tail}
     </Text>
   )
-  // A folio tool row sits 2 columns in: blank with no section open, else a rail of `lines` lines beside it and on the
-  // gap line above. `margin` 0 joins the row to the one above; with `join` it still takes the prompt card's join.
-  const framed = ({ Box, Text }: Elements['terminal'], frame: Frame | undefined, columns: number, content: RenderNode, lines = 1, margin = 1, prefix: RenderNode = '│ ', id?: string, join = !!margin) => {
+  // A folio tool row sits 2 columns in, with no rail beside it: blank `lines` lines, and a blank gap line above.
+  // `margin` 0 joins the row to the one above; with `join` it still takes the prompt card's join.
+  const framed = ({ Box, Text }: Elements['terminal'], frame: Frame | undefined, columns: number, content: RenderNode, lines = 1, margin = 1, prefix: RenderNode = '  ', id?: string, join = !!margin) => {
     // Under a break row: two blank lines, as above a prompt, and no rail up into them.
     const parted = !!margin && !!id && breaks.has(rowBefore.get(id) ?? '')
     if (!frame) return <Box flexDirection="column" marginTop={parted ? 2 : margin}>{content}</Box>
@@ -991,21 +991,17 @@ export const register: Register = on => {
     if (prompt) joinNote(joins ? 'join' : 'miss', prompt, joins ? { row: id, imgs } : { row: id, joinRow: joinRow.get(prompt), margin })
     return (
       <Box flexDirection="column" marginTop={imgs ? -imgs : parted ? 2 : undefined}>
-        {!parted && Array.from({ length: imgs + margin }, () => <Text color="promptBorder">│</Text>)}
+        {!parted && Array.from({ length: imgs + margin }, () => <Box height={1} />)}
         <Box>
-          <Box width={2}>{typeof prefix === 'string' ? <Text color="promptBorder">{[prefix, ...Array(lines - 1).fill('│ ')].join('\n')}</Text> : prefix}</Box>
+          <Box width={2}>{typeof prefix === 'string' ? <Text color="promptBorder">{[prefix, ...Array(lines - 1).fill('  ')].join('\n')}</Text> : prefix}</Box>
           <Box flexDirection="column" flexGrow={1}>{content}</Box>
         </Box>
       </Box>
     )
   }
-  // The engine's own row, the blank row it draws on top included, beside a rail as tall as its text wraps.
-  // shortcut: the rail ends at 50 rows; raise it once a longer row shows up.
-  const onRail = (elements: Elements['terminal'], id: string, columns: number, native: RenderNode, join = true) => {
-    const { Box, Text } = elements
-    const tall = <Box position="absolute" top={0} bottom={0} width={1} overflow="hidden"><Text color="promptBorder">{Array(50).fill('│').join('\n')}</Text></Box>
-    return framed(elements, frameOf(id), columns, native, 1, 0, tall, id, join)
-  }
+  // The engine's own row, the blank row it draws on top included, 2 columns in.
+  const onRail = (elements: Elements['terminal'], id: string, columns: number, native: RenderNode, join = true) =>
+    framed(elements, frameOf(id), columns, native, 1, 0, '  ', id, join)
   // Agent rows drawn as their section's last row, which turns into a fork once another folio row joins it.
   const corners = new Set<string>()
   // Agent rows with a reply right below them: the rail runs on through that reply's gap row, so they fork.
@@ -1060,7 +1056,7 @@ export const register: Register = on => {
     const color = isLive ? 'claude' : 'success'
     const frame = frameOf(id)
     // Blinked off, the rail shows through, so it never breaks.
-    const mark = isLive && !isLit ? <Text color="promptBorder">{frame?.open ? '│' : ' '}</Text> : <Text color={color}>✦</Text>
+    const mark = isLive && !isLit ? <Text color="promptBorder">{' '}</Text> : <Text color={color}>✦</Text>
     const row = <Text><Text color={color}>{(isLive ? 'loading' : 'loaded').padEnd(7)}</Text>{'  '}{skillLabel(elements, skill)}</Text>
     return frame?.open ? framed(elements, frame, columns, <Text wrap="truncate-end">{row}</Text>, 1, 1, mark, id) : framed(elements, frame, columns, <Text wrap="truncate-end">{mark} {row}</Text>, 1, 1, undefined, id)
   }
@@ -1756,7 +1752,7 @@ export const register: Register = on => {
   }
   // A bare Box leaves the engine's ∷ row intact: a Text would blank its cell.
   const reachOver = ({ Box, Text }: Elements['terminal'], row: RenderNode, above: number, stop?: boolean) =>
-    <Box flexDirection="column" marginTop={-above}>{Array.from({ length: above }, (_, i) => stop && !i ? <Box height={1} /> : <Text color="promptBorder">│</Text>)}{row}</Box>
+    <Box flexDirection="column" marginTop={-above}>{Array.from({ length: above }, (_, i) => stop && !i ? <Box height={1} /> : <Box height={1} />)}{row}</Box>
   // Which row paints the rail over the hook rows above it, so a bare one can be traced back.
   const hookNote = (data: Record<string, unknown>) => {
     const key = `hook:${JSON.stringify(data)}`

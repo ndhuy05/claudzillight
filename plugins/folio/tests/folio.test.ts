@@ -1088,9 +1088,12 @@ const head = ($: any, id: string) =>
   $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: id, props: { text: 'hi', origin: { kind: 'composer' } }, viewport: VIEW })
 const said = ($: any, id: string, text = 'ok') =>
   $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: id, props: { text, isFirstOfReply: true }, viewport: VIEW })
-const GAP = /^│$/
-const OWN = /^│ $/
-const rail = async (ui: any, text: RegExp) => (await ui.findAll({ type: 'Text', text })).length
+// The 2-column prefix is blank now: GAP is a bare gap row, OWN a blank prefix cell.
+const GAP = 'gap'
+const OWN = /^ {2}$/
+const rail = async (ui: any, text: RegExp | string) => text === GAP
+  ? (await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.height === 1 && !b.children?.length).length
+  : (await ui.findAll({ type: 'Text', text })).length
 const twoReads = async ($: any, a = 'r1', b = 'r2') => {
   const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', a)
   await mountRow($, 'Read', 'x', {}, '/p/b.txt', b)
@@ -1903,7 +1906,7 @@ for (const [word, status, command, ms, time, colour] of [['done', 'completed', '
     const ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
       props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 's1', status, durationMs: ms } }, viewport: VIEW })
     expect(await textOf(ui, 'n1')).toBe(`◼ Ran (1 command)  ${word} · ${time}`)
-    expect(await rail(ui, /^│ $/)).toBe(1)
+    expect(await rail(ui, OWN)).toBe(1)
     const colours = (await ui.findAll({ type: 'Text', in: 'fold:n1' })).map((x: any) => x.props.color)
     expect(colours.filter((c: string) => c === colour).length).toBe(2)
   })
@@ -3627,7 +3630,7 @@ const handoff = { origin: { kind: 'plugin', name: 'primer', asUser: true } }
 const flat = (n: any): string => (typeof n === 'string' ? n : (n.children ?? []).map(flat).join(''))
 const gaps = async (row: any) => {
   const root = await row.find({ type: 'Box' })
-  return { marginTop: root.props.marginTop, gaps: root.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length }
+  return { marginTop: root.props.marginTop, gaps: root.children.filter((k: any) => k.type === 'Box' && k.props?.height === 1 && !k.children?.length).length }
 }
 
 test('the row after a one-image prompt paints its rail over the image row', async ($, on) => {
@@ -3648,10 +3651,11 @@ test('an Agent call with invalid input draws no row, so its result row takes the
   await prompt($, 'hi')
   const error = 'InputValidationError: name must start with a letter or digit'
   const row = await mountRow($, 'Agent', error, { isErrored: true, input: { description: 'Slow task', name: 'bashō' } }, '', 'g1')
-  expect(await rail(row, /^│ ?$/)).toBe(0)
+  expect(await rail(row, OWN)).toBe(0)
+  expect(await rail(row, GAP)).toBe(0)
   const result = await failedResult($, 'Agent', error, 'g1')
-  expect(await rail(result, /^│$/)).toBe(0)
-  expect(await rail(result, /^│ $/)).toBe(1)
+  expect(await rail(result, GAP)).toBe(0)
+  expect(await rail(result, OWN)).toBe(1)
 })
 
 test('an invalid-input result row drawn before its call row gets the rail once the call row draws', async ($, on) => {
@@ -3661,7 +3665,7 @@ test('an invalid-input result row drawn before its call row gets the rail once t
   const error = 'InputValidationError: name must start with a letter or digit'
   const result = await failedResult($, 'Agent', error, 'g1')
   await mountRow($, 'Agent', error, { isErrored: true, input: { description: 'Slow task', name: 'bashō' } }, '', 'g1')
-  expect(await rail(result, /^│ $/)).toBe(1)
+  expect(await rail(result, OWN)).toBe(1)
 })
 
 test('a failed Skill result row drawn before its call row, mid-turn, gets the rail once the call row draws', async ($, on) => {
@@ -3672,7 +3676,7 @@ test('a failed Skill result row drawn before its call row, mid-turn, gets the ra
   const error = 'Error: Unknown skill: nope'
   const result = await failedResult($, 'Skill', error, 's1')
   await mountRow($, 'Skill', error, { isErrored: true, input: { skill: 'nope' } }, '', 's1')
-  expect(await rail(result, /^│ $/)).toBe(1)
+  expect(await rail(result, OWN)).toBe(1)
 })
 
 test('after an image prompt, an invalid-input result row still paints its rail over the image row', async ($, on) => {
@@ -3692,10 +3696,10 @@ test('a failed Skill call keeps its native row and result row on the rail and gi
   const error = 'Error: Unknown skill: nope'
   const row = await mountRow($, 'Skill', error, { isErrored: true, input: { skill: 'nope' } }, '', 's1')
   // The engine draws a blank row above the call row's text.
-  expect(await rail(row, /^│ \n│ $/)).toBe(1)
+  expect(await rail(row, /^ {2}\n {2}$/)).toBe(1)
   const result = await failedResult($, 'Skill', error, 's1')
-  expect(await rail(result, /^│$/)).toBe(0)
-  expect(await rail(result, /^│ $/)).toBe(1)
+  expect(await rail(result, GAP)).toBe(0)
+  expect(await rail(result, OWN)).toBe(1)
 })
 
 test('two images: the row after paints over both', async ($, on) => {
@@ -3806,7 +3810,7 @@ test('the reply after stop hook rows paints the rail beside them and leaves the 
   expect(root.props.marginTop).toBe(-3)
   expect(root.children[0].type).toBe('Box')
   expect(root.children[0].props.height).toBe(1)
-  expect(root.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length).toBe(2)
+  expect(root.children.filter((k: any) => k.type === 'Box' && k.props?.height === 1 && !k.children?.length).length).toBe(3)
 })
 
 // Live on 2.1.346 a stop hook's context made Claude run a command first: a tool row, not a reply, came next.
@@ -3831,7 +3835,7 @@ for (const [kind, mountTool] of Object.entries(toolRows))
     const root = await ui.find({ type: 'Box' })
     expect(root.props.marginTop).toBe(-3)
     expect(root.children[0].props.height).toBe(1)
-    expect(root.children.filter((k: any) => k.type === 'Text' && flat(k) === '│').length).toBe(2)
+    expect(root.children.filter((k: any) => k.type === 'Box' && k.props?.height === 1 && !k.children?.length).length).toBe(3)
   })
 
 test('a group re-keyed with the hidden intent call first still paints the rail beside stop hook rows', async ($, on) => {
@@ -4171,9 +4175,8 @@ const monitorEvent = ($: any, task: object = { id: 'k1' }, viewport: object = VI
   $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
     props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task }, viewport })
 
-// A rail as tall as the engine's row, whose text may wrap: anchored to its top and bottom, and cut there.
-const fitted = async (ui: any) => (await ui.findAll({ type: 'Box' })).filter(({ props: p, text }: any) =>
-  p.position === 'absolute' && p.top === 0 && p.bottom === 0 && p.overflow === 'hidden' && /^│(\n│)+$/.test(text)).length
+// The engine's row sits 2 columns in, beside a blank prefix cell.
+const fitted = (ui: any) => rail(ui, OWN)
 
 test('a Monitor call keeps its native row and result row on the rail and gives ╭', async ($, on) => {
   native(on)

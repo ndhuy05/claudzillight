@@ -10,7 +10,7 @@ My customizations on top of [claudzilla](https://github.com/HT0710/claudzilla). 
 | Palette | OpenCode accents for the plugins (`claudzilla.json`, merged into `~/.claude/claudzilla.json`) |
 | Status line | `statusline/hud-data.mjs` and `statusline/hud-filter.pl`: compact layout, gray path, white model, amber effort, no email or session name |
 | margin | Own copy: tabs across the top in a two-row underline bar (Overview, History, Git, Settings), a Settings tab in place of the chamberlain pane, Material Design icons, History without slash commands; no Explorer, Worlds, Guide or Usage tab |
-| folio | Own copy: no prompt cards and no rail lines around the answer, so Claude Code's own message shows, and Claude Code's own boxed tables |
+| folio | Own copy: no prompt cards and no rail lines beside the answer or the tool rows, so Claude Code's own message shows, and Claude Code's own boxed tables |
 | claudzilla parts left out | hud, margin, folio and chamberlain (replaced here), ballot and herald (dropped) |
 | Keys | alt+o, alt+h, alt+g and alt+s open the margin tabs, set in the Global block so claudzilla keeps them |
 
