@@ -1094,6 +1094,9 @@ const OWN = /^ {2}$/
 const rail = async (ui: any, text: RegExp | string) => text === GAP
   ? (await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.height === 1 && !b.children?.length).length
   : (await ui.findAll({ type: 'Text', text })).length
+// An agent row's two 2-space cells, the prefix and the gap after the state, and no fork glyph in either place.
+const blank = async (ui: any) => [await rail(ui, OWN), await rail(ui, /^[├╰][─┄]$/)]
+const BLANK = [2, 0]
 const twoReads = async ($: any, a = 'r1', b = 'r2') => {
   const first = await mountRow($, 'Read', 'x', {}, '/p/a.txt', a)
   await mountRow($, 'Read', 'x', {}, '/p/b.txt', b)
@@ -1828,7 +1831,7 @@ test("an agent's later notification, sent with its agent id only, still draws it
   await said($, 'm1')
   const ui = await notice($, { status: 'completed', toolUseId: undefined, id: 'g1', durationMs: 12_000 })
   expect(await rail(ui, /^◆ done     agent \(Slow task\) in 12s$/)).toBe(1)
-  expect(await rail(ui, /^╰─$/)).toBe(1)
+  expect(await blank(ui)).toEqual(BLANK)
 })
 
 test("after a reload, an agent's later notification finds its launch row through the row's agent id", async ($, on) => {
@@ -3010,7 +3013,7 @@ test("a finish row takes the spawn's description when the call's row drew none",
   expect(await textOf(ui)).toBe('◆ done     agent (Slow task) in 1s')
 })
 
-test('a finish row drawn in the same pass as its launch row, as after a reload, forks off the rail', async ($, on) => {
+test('a finish row drawn in the same pass as its launch row, as after a reload, keeps a blank prefix', async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
@@ -3020,7 +3023,7 @@ test('a finish row drawn in the same pass as its launch row, as after a reload, 
       props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed' } }, viewport: VIEW }),
   ])
   expect(await rail(ui, /^◆ done     agent \(Slow task\)$/)).toBe(1)
-  expect(await rail(ui, /^[├╰]─$/)).toBe(1)
+  expect(await blank(ui)).toEqual(BLANK)
   expect(await rail(await twoReads($, 'r5', 'r6'), GAP)).toBe(1)
 })
 
@@ -3231,59 +3234,59 @@ test('a long command in the open tree is cut with an ellipsis and keeps its fail
   expect(row).toMatch(/….*failed$/)
 })
 
-test('an agent row forks off the rail: ╰ while last, ├ once another folio row joins', async ($, on) => {
+test('an agent row keeps a blank prefix, last or with another folio row below', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'a1')
   const agent = await mountRow($, 'Agent', agentDone, { input: { description: 'Slow task' } }, '/p/a.txt', 'g1')
-  expect(await rail(agent, /^╰─$/)).toBe(1)
+  expect(await blank(agent)).toEqual(BLANK)
   await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
-  expect(await rail(agent, /^├─$/)).toBe(1)
+  expect(await blank(agent)).toEqual(BLANK)
 })
 
-test("margin's intent call in a group of its own takes no place: the agent row before it keeps its corner", async ($, on) => {
+test("margin's intent call in a group of its own takes no place: the agent row before it keeps a blank prefix", async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'a1')
   const agent = await mountRow($, 'Agent', agentDone, { input: { description: 'Slow task' } }, '/p/a.txt', 'g1')
   await mountGroup($, 'g0', [call('i1', 'mcp__margin__intent', {})])
-  expect(await rail(agent, /^╰─$/)).toBe(1)
+  expect(await blank(agent)).toEqual(BLANK)
 })
 
-test('a background launch forks with ┄, and its finish row takes the corner from it', async ($, on) => {
+test('a background launch and its finish row both keep a blank prefix', async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
   const launch = await mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1')
-  expect(await rail(launch, /^╰┄$/)).toBe(1)
+  expect(await blank(launch)).toEqual(BLANK)
   expect((await launch.findAll({ type: 'Text', text: /^◇ working  agent \(Slow task\)$/ })).length).toBe(1)
   const fin = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
     props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed', durationMs: 12_000 } }, viewport: VIEW })
-  expect(await rail(fin, /^╰─$/)).toBe(1)
-  expect(await rail(launch, /^├┄$/)).toBe(1)
+  expect(await blank(fin)).toEqual(BLANK)
+  expect(await blank(launch)).toEqual(BLANK)
 })
 
-test("an agent row with a reply right below it forks into the reply's rail, and the turn's last agent row keeps its corner", async ($, on) => {
+test("agent rows keep a blank prefix, with a reply below or last in the turn", async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
   const first = await mountRow($, 'Agent', launched, { input: { description: 'One', prompt: 'p' } }, '/p/a.txt', 'a1')
   await said($, 'm2', 'Agent 1 is running.')
   const last = await mountRow($, 'Agent', launched, { input: { description: 'Two', prompt: 'p' } }, '/p/a.txt', 'a2')
-  expect(await rail(first, /^├┄$/)).toBe(1)
-  expect(await rail(last, /^╰┄$/)).toBe(1)
+  expect(await blank(first)).toEqual(BLANK)
+  expect(await blank(last)).toEqual(BLANK)
 })
 
-test('an agent row with a summary block right below it forks into its rail', async ($, on) => {
+test('an agent row with a summary block right below it keeps a blank prefix', async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
   const launch = await mountRow($, 'Agent', launched, { input: { description: 'One', prompt: 'p' } }, '/p/a.txt', 'a1')
   await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'AssistantMessage', requestId: 'm2', props: { text: 'Agent 1 is running.', isFirstOfReply: true, isSummary: true }, viewport: VIEW })
-  expect(await rail(launch, /^├┄$/)).toBe(1)
+  expect(await blank(launch)).toEqual(BLANK)
 })
 
-test("a reply whose text comes after its tool rows still starts their section: the launch above it forks into the reply", async ($, on) => {
+test("a reply whose text comes after its tool rows still starts their section: the launch above it keeps a blank prefix", async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
@@ -3293,12 +3296,12 @@ test("a reply whose text comes after its tool rows still starts their section: t
   const next = await mountRow($, 'Agent', launched, { input: { description: 'Next task', prompt: 'p' } }, '/p/a.txt', 'a2')
   await empty.unmount()
   await said($, 'm2', 'Agent 3 is running.')
-  expect(await rail(launch, /^├┄$/)).toBe(1)
-  expect(await rail(next, /^╰┄$/)).toBe(1)
+  expect(await blank(launch)).toEqual(BLANK)
+  expect(await blank(next)).toEqual(BLANK)
   expect(await rail(ran, GAP)).toBe(1)
 })
 
-test('two replies drawn empty before either has text: each launch above one forks, the last keeps its corner', async ($, on) => {
+test('two replies drawn empty before either has text: every launch keeps a blank prefix', async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
@@ -3313,9 +3316,9 @@ test('two replies drawn empty before either has text: each launch above one fork
   await said($, 'm2', 'One is running.')
   await empty3.unmount()
   await said($, 'm3', 'Two is running.')
-  expect(await rail(first, /^├┄$/)).toBe(1)
-  expect(await rail(second, /^├┄$/)).toBe(1)
-  expect(await rail(third, /^╰┄$/)).toBe(1)
+  expect(await blank(first)).toEqual(BLANK)
+  expect(await blank(second)).toEqual(BLANK)
+  expect(await blank(third)).toEqual(BLANK)
 })
 
 test('a group the engine re-keys keeps its rail', async ($, on) => {
@@ -3340,7 +3343,7 @@ test('a group under a break row keeps its two blank lines once the engine re-key
   expect((await final.find({ type: 'Box' }))?.props.marginTop).toBe(2)
 })
 
-test('an agent launch row with a reply below it stays forked when a later section holds its finish row', async ($, on) => {
+test('an agent launch row with a reply below it keeps a blank prefix when a later section holds its finish row', async ($, on) => {
   finished(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'm1')
@@ -3350,7 +3353,7 @@ test('an agent launch row with a reply below it stays forked when a later sectio
     props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed', durationMs: 12_000 } }, viewport: VIEW })
   await launch.unmount()
   const again = await mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1')
-  expect(await rail(again, /^├┄$/)).toBe(1)
+  expect(await blank(again)).toEqual(BLANK)
   expect(await rail(again, GAP)).toBe(1)
 })
 
@@ -3361,7 +3364,7 @@ test('an early finish row keeps its rail after 500 later rows', async ($, on) =>
   await mountRow($, 'Agent', launched, { input: { description: 'Slow task', prompt: 'p' } }, '/p/a.txt', 'a1')
   const fin = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
     props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed', durationMs: 12_000 } }, viewport: VIEW })
-  expect(await rail(fin, /^╰─$/)).toBe(1)
+  expect(await blank(fin)).toEqual(BLANK)
   for (let i = 0; i < 501; i++) {
     await said($, `s${i}`)
     await mountRow($, 'Read', 'x', {}, '/p/a.txt', `r${i}`)
@@ -3370,7 +3373,7 @@ test('an early finish row keeps its rail after 500 later rows', async ($, on) =>
   await fin.unmount()
   const again = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
     props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'a1', status: 'completed', durationMs: 12_000 } }, viewport: VIEW })
-  expect(await rail(again, /^[├╰]─$/)).toBe(1)
+  expect(await blank(again)).toEqual(BLANK)
 })
 
 const forked = { success: true, commandName: 's', status: 'forked', agentId: 'k', result: 'r' }
@@ -3387,13 +3390,13 @@ test('a loaded skill sits on the rail as a node, its name in the skill colour', 
   expect([name?.props.color, name?.props.bold]).toEqual(['#93b4e0', true])
 })
 
-for (const [name, output, corner] of [['a forked skill', forked, /^╰─$/], ['a background skill', { ...forked, background: true }, /^╰┄$/]] as const) {
-  test(`${name} forks off the rail like an agent`, async ($, on) => {
+for (const [name, output] of [['a forked skill', forked], ['a background skill', { ...forked, background: true }]] as const) {
+  test(`${name} keeps a blank prefix like an agent`, async ($, on) => {
     native(on)
     on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
     await said($, 'm1')
     const ui = await mountRow($, 'Skill', output, { input: { skill: 's' } }, '/p/a.txt', 'k1')
-    expect(await rail(ui, corner)).toBe(1)
+    expect(await blank(ui)).toEqual(BLANK)
   })
 }
 
@@ -3405,8 +3408,8 @@ test('a background skill gets a solid finish row with its name', async ($, on) =
   const fin = await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'n1',
     props: { text: 'n', origin: { kind: 'task-notification' }, isExpanded: false, task: { toolUseId: 'k1', status: 'completed', durationMs: 12_000 } }, viewport: VIEW })
   expect(await rail(fin, /^✦ done     s \(p\) in 12s$/)).toBe(1)
-  expect(await rail(fin, /^╰─$/)).toBe(1)
-  expect(await rail(launch, /^├┄$/)).toBe(1)
+  expect(await blank(fin)).toEqual(BLANK)
+  expect(await blank(launch)).toEqual(BLANK)
 })
 
 const nativeText = async (ui: any) => (await ui.find({ type: 'Text', text: 'native' }))?.text
@@ -3532,7 +3535,7 @@ test('hideEditDiff false keeps agent rows native', async ($, on) => {
   expect(await drawn($, 'Agent', agentDone, { input: { description: 'Say hi' } })).toBe('native')
 })
 
-test('a notification the engine draws sits on the rail, so the agent row above it forks', async ($, on) => {
+test('a notification the engine draws sits on the rail, and the agent row above it keeps a blank prefix', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   on('ui.render', { component: 'UserMessage' }, () => ({ type: 'Text' as const, children: ['note'] }))
@@ -3542,7 +3545,7 @@ test('a notification the engine draws sits on the rail, so the agent row above i
     props: { text: 'done', origin: { kind: 'task-notification' }, task: { toolUseId: 'none', status: 'completed' } } })
   await agent.unmount()
   const again = await mountRow($, 'Agent', agentDone, { input: { description: 'Slow task' } }, '/p/a.txt', 'g1')
-  expect(await rail(again, /^├─$/)).toBe(1)
+  expect(await blank(again)).toEqual(BLANK)
 })
 
 test('a lone Edit folds into an Edited header', async ($, on) => {
@@ -3601,13 +3604,13 @@ test('a hidden tool row between two edits does not split their run', async ($, o
   expect(await textOf(first, 'e1')).toBe('◼ Edited (2 files)  +2')
 })
 
-test('a hidden tool row takes no place: the agent row before it keeps its corner', async ($, on) => {
+test('a hidden tool row takes no place: the agent row before it keeps a blank prefix', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   await said($, 'a1')
   const agent = await mountRow($, 'Agent', agentDone, { input: { description: 'Slow task' } }, '/p/a.txt', 'g1')
   await mountRow($, 'mcp__primer__compact_draft', {}, {}, '/p/a.txt', 'p1')
-  expect(await rail(agent, /^╰─$/)).toBe(1)
+  expect(await blank(agent)).toEqual(BLANK)
 })
 
 test('a group led by a hidden tool still owns the fold of what follows', async ($, on) => {
@@ -4278,7 +4281,7 @@ test('a row after a group that swallowed a lone ToolSearch row and a folded row 
   expect(await textOf(later, 'r1')).toContain('Read')
 })
 
-test('an agent row forks once a row drawn above a waiting queued prompt joins its section', async ($, on) => {
+test('an agent row keeps a blank prefix once a row drawn above a waiting queued prompt joins its section', async ($, on) => {
   native(on)
   on('ui.render', { component: 'AssistantMessage' }, (_$, e) => ({ type: 'Text' as const, children: [e.props.text] }))
   on('prompt.submit', (_$: any, e: any) => ({ text: e.text }))
@@ -4289,7 +4292,7 @@ test('an agent row forks once a row drawn above a waiting queued prompt joins it
   await $.prompt.submit({ text: 'oke', turnId: 't1' } as any)
   await $.ui.mount({ plugin: 'folio', surface: 'terminal', component: 'UserMessage', requestId: 'q1', props: { text: 'oke', origin: { kind: 'composer' } }, viewport: VIEW })
   await mountRow($, 'Read', 'x', {}, '/p/a.txt', 'r1')
-  expect(await rail(agent, /^├─$/)).toBe(1)
+  expect(await blank(agent)).toEqual(BLANK)
 })
 
 test("a group of margin's hidden intent and one failed call folds with the denial's reason", async ($, on) => {

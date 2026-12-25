@@ -786,9 +786,8 @@ export const register: Register = on => {
     // A resume can keep the chat on screen with its row ids: those rows redraw only after the next prompt's card, so
     // placed again they would take its join. The rows of another chat place themselves as they draw.
     if (e.reason !== 'resume') {
-      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, forked, late, prompts, promptBefore, framedAfter, promptImages, joinRow, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, breaks]) rows.clear()
+      for (const rows of [runs, done, placed, seen, agents, skills, spawned, bashEdits, scripts, lostWrites, openGroups, members, editOf, frames, tails, late, prompts, promptBefore, framedAfter, promptImages, joinRow, scans, queuedRows, displaced, rowBefore, callIds, seeking, replies, breaks]) rows.clear()
       redrawAll = () => {}
-      corners.clear()
       section = { open: false, n: 0 }
       lastRow = undefined
       prevRow = undefined
@@ -1002,23 +1001,16 @@ export const register: Register = on => {
   // The engine's own row, the blank row it draws on top included, 2 columns in.
   const onRail = (elements: Elements['terminal'], id: string, columns: number, native: RenderNode, join = true) =>
     framed(elements, frameOf(id), columns, native, 1, 0, '  ', id, join)
-  // Agent rows drawn as their section's last row, which turns into a fork once another folio row joins it.
-  const corners = new Set<string>()
-  // Agent rows with a reply right below them: the rail runs on through that reply's gap row, so they fork.
-  const forked = new Set<string>()
-  // The last folio row each section drew: a row is the section's corner while it holds this.
+  // The last folio row each section drew.
   const tails = new Map<number, string>()
   // Messages first drawn empty, with the section's last row then and the rows placed since: their text may come later.
   const late = new Map<string, { n: number; rows: string[]; before?: string; prev?: string }>()
   // A forked skill draws as an agent row, under its own glyph and name. With `open`, a press shows the agent's transcript.
-  const agentRow = (elements: Elements['terminal'], id: string, columns: number, state: State, agent: AgentRow | undefined, desc: string, isBackground: boolean, ms?: number, skill?: string, open?: () => void) => {
+  const agentRow = (elements: Elements['terminal'], id: string, columns: number, state: State, agent: AgentRow | undefined, desc: string, ms?: number, skill?: string, open?: () => void) => {
     const { Box, Button, Text } = elements
     const color = stateColour(state)
     const isLive = state === 'running' || state === 'working' || state === 'remote'
     const frame = frameOf(id)
-    const isLast = !!frame && tails.get(frame.n) === id && !forked.has(id)
-    if (isLast && frame?.open) corners.add(id)
-    else corners.delete(id)
     const model = /opus|sonnet|haiku|fable/.exec(agent?.model ?? '')?.[0]
     const effort = agent?.effort
     const at = skill?.indexOf(':') ?? -1
@@ -1037,7 +1029,7 @@ export const register: Register = on => {
     // It inverts only its text under the pointer: padded to the rail's width, the whole row does, as margin's PLAN rows.
     const room = columns - (frame ? 2 : 0) - cells(pieces.map(p => p.text).join(''))
     const shown = open ? <Box key={`hov:${id}`} height={1} overflow="hidden"><Button key={`agent:${id}`} plain onPress={open}>{row}{room > 0 && <Text hover={HOT}>{' '.repeat(room)}</Text>}</Button></Box> : row
-    return framed(elements, frame, columns, shown, 1, 1, `${isLast ? '╰' : '├'}${isBackground ? '┄' : '─'}`, id)
+    return framed(elements, frame, columns, shown, 1, 1, '  ', id)
   }
   // A skill's name in the skill colour, its plugin in brackets.
   const skillLabel = ({ Text }: Elements['terminal'], skill: string) => {
@@ -1443,10 +1435,6 @@ export const register: Register = on => {
     return !!fin && !fin.agent && fin.skill === undefined && !!e.viewport?.isFullscreen
   }
   // Rows join a run in draw order; any other row ends it. A group may be placed by its own hook first.
-  // A row joining the section turns the last row's corner into a fork, which redraws it.
-  const forkLast = (redraw: () => void, last = lastRow) => {
-    if (last && corners.has(last) && frameOf(last)?.n === section.n) redraw()
-  }
   const place = (redraw: () => void, e: any, fresh = false) => {
     const isHidden = (e.component === 'ToolUse' && (e.props.tool === INTENT_TOOL || HIDDEN_TOOLS.has(e.props.tool)))
       || (e.component === 'ToolGroup' && e.props.calls.length > 0 && e.props.calls.every((c: ToolGroupCall) => c.tool === INTENT_TOOL || HIDDEN_TOOLS.has(c.tool)))
@@ -1470,12 +1458,6 @@ export const register: Register = on => {
     } else if (late.get(e.requestId)?.prev) {
       // It still sits below the row drawn before its first, empty draw: the rail's gap row reads that row.
       rowBefore.set(e.requestId, late.get(e.requestId)!.prev!)
-    }
-    const above = rowBefore.get(e.requestId)
-    if (e.component === 'AssistantMessage' && e.props.isFirstOfReply && above) {
-      if (forked.size > 500) forked.clear()
-      forked.add(above)
-      if (corners.has(above)) redraw()
     }
     if (e.component === 'ToolUse') callIds.set(e.requestId, [e.requestId])
     const ids = memberIds(e)
@@ -1591,7 +1573,6 @@ export const register: Register = on => {
       let card = lastRow
       while (card && waiting(card)) card = displaced.get(card)
       if (card && prompts.has(card)) { promptBefore.set(e.requestId, card); joinNote('take', card, { row: e.requestId, frame: !!frame?.open, ...(card !== lastRow && { past: lastRow }) }) }
-      forkLast(redraw, card)
       if (frame) frames.set(e.requestId, frame)
       const above = cardAbove()
       if (above) above.next = e.requestId
@@ -1624,7 +1605,6 @@ export const register: Register = on => {
     // A row joining a run is the run's owner's to draw: it takes no frame of its own.
     if (!joined) take()
     else {
-      forkLast(redraw)
       lastRow = e.requestId
       tails.set(section.n, e.requestId)
       for (const { rows } of late.values()) rows.push(e.requestId)
@@ -2023,12 +2003,12 @@ export const register: Register = on => {
     if (other) {
       const elements = $.ui.resolve(e)
       const { Text } = elements
-      if (tool === 'Agent') return agentRow(elements, e.requestId, columns, other[2] as State, agents.get(e.requestId), other[1], other[2] === 'working' || other[2] === 'remote', undefined, undefined, opener($, e, (output as { agentId?: string } | undefined)?.agentId))
+      if (tool === 'Agent') return agentRow(elements, e.requestId, columns, other[2] as State, agents.get(e.requestId), other[1], undefined, undefined, opener($, e, (output as { agentId?: string } | undefined)?.agentId))
       if (tool === 'Skill') {
         const skill = String((input as { skill?: unknown } | undefined)?.skill ?? '')
         const fork = output as { status?: string; background?: boolean } | undefined
         if (isLive || fork?.status !== 'forked') return skillNode(elements, e.requestId, columns, isLive, skill)
-        return agentRow(elements, e.requestId, columns, fork.background ? 'working' : 'done', undefined, '', !!fork.background, undefined, skill)
+        return agentRow(elements, e.requestId, columns, fork.background ? 'working' : 'done', undefined, '', undefined, skill)
       }
       return textRow(elements, e.requestId, columns, isLive ? <Text color="inactive">{isLit ? '●' : ' '}</Text> : <Text color="success">●</Text>, other)
     }
@@ -2089,7 +2069,7 @@ export const register: Register = on => {
     const { agent, arg, ended, skill, agentId } = fin
     const elements = $.ui.resolve(e)
     // Solid: the work has joined back; only its launch row keeps the background dash.
-    if (agent || skill !== undefined) return agentRow(elements, e.requestId, columns, ended, agent, arg, false, task.durationMs, skill, opener($, e, agentId))
+    if (agent || skill !== undefined) return agentRow(elements, e.requestId, columns, ended, agent, arg, task.durationMs, skill, opener($, e, agentId))
     const tag = task.durationMs === undefined ? ended : `${ended} · ${durationText(task.durationMs)}`
     const id = `finish:${e.requestId}`
     const seg = segmentOf(id)
