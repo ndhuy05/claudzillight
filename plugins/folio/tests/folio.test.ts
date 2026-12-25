@@ -4535,7 +4535,7 @@ test("ctrl+o, windowed and empty waiting turn lines stay the engine's", async ($
   }
 })
 
-test("the turn line's Copy shows on hover and copies the turn's last reply", async ($, on) => {
+test("the turn line's Copy always shows and copies the turn's last reply", async ($, on) => {
   engineTurn(on)
   const copied: string[] = []
   const clock = mock.clock(on, { now: 0 })
@@ -4546,7 +4546,7 @@ test("the turn line's Copy shows on hover and copies the turn's last reply", asy
   ])
   const ui = await mountTurn($, 'c1', {})
   expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('⧉ Copy')
-  expect((await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none').map((b: any) => b.children.find((c: any) => c.type === 'Button')?.props.key)).toContain('copy:turn:c1')
+  expect((await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none').map((b: any) => b.children.find((c: any) => c.type === 'Button')?.props.key)).not.toContain('copy:turn:c1')
   await ui.press({ key: 'copy:turn:c1' })
   expect(copied).toEqual(['final **md**'])
   await ui.redraw()

@@ -55,7 +55,7 @@ test("sentAt returns a turn_duration row's time, the turn line's done time", asy
   expect(await sentAt(fake(() => f), 'p', newScan(), 't1')).toBe(T)
 })
 
-test("the scan keeps each turn's last reply, its text for Copy and its row for the hover group", async () => {
+test("the scan keeps each turn's last reply, its text for Copy", async () => {
   const reply = (uuid: string, parent: string, content: object[]) =>
     `{"type":"assistant","uuid":"${uuid}","parentUuid":"${parent}","message":{"content":${JSON.stringify(content)}}}\n`
   const f = row('a') + reply('r1', 'a', [{ type: 'text', text: 'first' }]) + reply('r2', 'r1', [{ type: 'text', text: 'final **md**' }]) +
@@ -64,7 +64,6 @@ test("the scan keeps each turn's last reply, its text for Copy and its row for t
   const scan = newScan()
   await sentAt(fake(() => f), 'p', scan, 't1')
   expect(scan.answers.get('t1')).toBe('final **md**')
-  expect(scan.turnOf.get('r2')).toBe('t1')
 })
 
 test("a turn with no reply text takes neither the last turn's text nor its reply", async () => {
@@ -77,7 +76,6 @@ test("a turn with no reply text takes neither the last turn's text nor its reply
   const scan = newScan()
   await sentAt(fake(() => f), 'p', scan, 't2')
   expect(scan.answers.get('t2')).toBeUndefined()
-  expect(scan.turnOf.get('r1')).toBe('t1')
 })
 
 test("doneAt gives the engine's 12-hour clock", () => {
