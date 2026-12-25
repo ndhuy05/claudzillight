@@ -4535,27 +4535,6 @@ test("ctrl+o, windowed and empty waiting turn lines stay the engine's", async ($
   }
 })
 
-test("the turn line's Copy always shows and copies the turn's last reply", async ($, on) => {
-  engineTurn(on)
-  const copied: string[] = []
-  const clock = mock.clock(on, { now: 0 })
-  on('ui.copy', (_: any, e: any) => { copied.push(e.text); return { value: { isCopied: true } } })
-  transcript(on, '/t/copy.jsonl', [
-    { type: 'assistant', uuid: 'r1', message: { content: [{ type: 'text', text: 'final **md**' }] } },
-    { type: 'system', subtype: 'turn_duration', uuid: 'c1', timestamp: '1970-01-01T00:00:00.000Z', durationMs: 3000 },
-  ])
-  const ui = await mountTurn($, 'c1', {})
-  expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('⧉ Copy')
-  expect((await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.display === 'none').map((b: any) => b.children.find((c: any) => c.type === 'Button')?.props.key)).not.toContain('copy:turn:c1')
-  await ui.press({ key: 'copy:turn:c1' })
-  expect(copied).toEqual(['final **md**'])
-  await ui.redraw()
-  expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('✓ Copied')
-  await clock.advance(2000)
-  await ui.redraw()
-  expect((await ui.find({ key: 'copy:turn:c1' }))?.text).toBe('⧉ Copy')
-})
-
 const LEDGER = 'Error: ledger: /p/a.txt was edited by another session 26 min ago, maybe still in progress. That session has been told and replies only if it is still changing the file. Re-read the file and run git diff on it.'
 const LEDGER_REASON = 'ledger: /p/a.txt was edited by another session 26 min ago, maybe still in progress.'
 const STEWARD = 'PreToolUse:Bash hook error: steward: Third search this turn with no Agent call. Delegate the lookup.'

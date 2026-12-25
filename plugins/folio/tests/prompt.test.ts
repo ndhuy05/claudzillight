@@ -55,29 +55,6 @@ test("sentAt returns a turn_duration row's time, the turn line's done time", asy
   expect(await sentAt(fake(() => f), 'p', newScan(), 't1')).toBe(T)
 })
 
-test("the scan keeps each turn's last reply, its text for Copy", async () => {
-  const reply = (uuid: string, parent: string, content: object[]) =>
-    `{"type":"assistant","uuid":"${uuid}","parentUuid":"${parent}","message":{"content":${JSON.stringify(content)}}}\n`
-  const f = row('a') + reply('r1', 'a', [{ type: 'text', text: 'first' }]) + reply('r2', 'r1', [{ type: 'text', text: 'final **md**' }]) +
-    reply('r3', 'r2', [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }]) +
-    '{"type":"system","subtype":"turn_duration","uuid":"t1","parentUuid":"r3","timestamp":"2026-11-24T10:00:00Z","durationMs":3000}\n'
-  const scan = newScan()
-  await sentAt(fake(() => f), 'p', scan, 't1')
-  expect(scan.answers.get('t1')).toBe('final **md**')
-})
-
-test("a turn with no reply text takes neither the last turn's text nor its reply", async () => {
-  const reply = (uuid: string, parent: string, content: object[]) =>
-    `{"type":"assistant","uuid":"${uuid}","parentUuid":"${parent}","message":{"content":${JSON.stringify(content)}}}\n`
-  const done = (uuid: string, parent: string) =>
-    `{"type":"system","subtype":"turn_duration","uuid":"${uuid}","parentUuid":"${parent}","timestamp":"2026-11-24T10:00:00Z","durationMs":3000}\n`
-  const f = row('a') + reply('r1', 'a', [{ type: 'text', text: 'one' }]) + done('t1', 'r1') +
-    reply('r2', 't1', [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }]) + done('t2', 'r2')
-  const scan = newScan()
-  await sentAt(fake(() => f), 'p', scan, 't2')
-  expect(scan.answers.get('t2')).toBeUndefined()
-})
-
 test("doneAt gives the engine's 12-hour clock", () => {
   expect(doneAt(new Date(2026, 11, 13, 3, 12).getTime())).toBe('3:12 am')
   expect(doneAt(new Date(2026, 11, 13, 12, 5).getTime())).toBe('12:05 pm')

@@ -1795,29 +1795,13 @@ export const register: Register = on => {
         look(RESCANS)
       }
     }
-    // Copy takes the turn's last reply as written, as /copy does.
-    const answer = scans.get(transcriptPath)?.answers.get(id.slice(0, ID_PREFIX))
-    const copyKey = `copy:turn:${id}`
-    const isCopied = copied.has(copyKey)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text } = $.ui.resolve(e)
     // The blank row stands where the engine leaves its own.
     return (
       <Box flexDirection="column">
         <Text> </Text>
-        <Box>
-          {/* shortcut: the props carry no budget or hidden-messages count, so a line showing them loses them; keep the engine's line once one shows. */}
-          <Text color="inactive">{`✻ ${e.props.word} for ${durationText(e.props.durationMs)}${done ? ` · done ${done}` : ''} `}</Text>
-          <Box width={1} flexGrow={1} height={1} />
-          {answer && (
-            <Box>
-              <Text>{' '}</Text>
-              <Button key={copyKey} plain onPress={press => void copy($, copyKey, answer, press.surface).catch(() => undefined)}>
-                <Text color={isCopied ? 'success' : 'text'}>{isCopied ? '✓ Copied' : '⧉ Copy'}</Text>
-              </Button>
-              <Text> </Text>
-            </Box>
-          )}
-        </Box>
+        {/* shortcut: the props carry no budget or hidden-messages count, so a line showing them loses them; keep the engine's line once one shows. */}
+        <Text color="inactive">{`✻ ${e.props.word} for ${durationText(e.props.durationMs)}${done ? ` · done ${done}` : ''} `}</Text>
       </Box>
     )
   })
